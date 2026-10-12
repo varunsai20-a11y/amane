@@ -1,0 +1,33 @@
+[project]
+name = "amane"
+version = "0.1.0"
+description = "Windows-first, local-first personal AI assistant"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [
+    { name = "Varun" }
+]
+dependencies = []
+
+[tool.pixi.workspace]
+channels = ["conda-forge"]
+platforms = ["win-64"]
+
+[tool.pixi.dependencies]
+python = "3.11.*"
+
+[tool.pixi.activation.env]
+PYTHONPATH = "src"
+
+[tool.pixi.feature.test.dependencies]
+pytest = ">=8.0"
+
+[tool.pixi.environments]
+default = { features = ["test"], solve-group = "default" }
+
+[tool.pixi.tasks]
+test = "pytest -v"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

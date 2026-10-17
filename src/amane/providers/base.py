@@ -36,3 +36,12 @@ class LLMProvider(Protocol):
 
     def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
         ...
+
+
+@runtime_checkable
+class ChatProvider(Protocol):
+    """Protocol defining the interface for multi-turn chat language model providers."""
+
+    def chat(self, messages: list[dict[str, str]], system: str | None = None) -> str:
+        """Generate a response given a list of conversation message dictionaries."""
+        ...

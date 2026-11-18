@@ -21,6 +21,17 @@ from amane.providers.base import (
     ProviderConnectionError,
     ProviderTimeoutError,
 )
+from amane.research.base import (
+    SearchAuthenticationError,
+    SearchConnectionError,
+    SearchError,
+    SearchProvider,
+    SearchRateLimitError,
+    SearchTimeoutError,
+)
+from amane.research.endless import EndlessSearchProvider
+from amane.research.engine import ResearchEngine
+from amane.research.models import ResearchResult, SearchResult
 from amane.storage.db import connect_db
 from amane.storage.repository import ConversationRepository, Memory, StorageError
 
@@ -3999,4 +4010,680 @@ def test_repl_activity_indicator_guarantees_no_spinner_after_cancellation() -> N
     assert len(clear_indices) >= 1
     assert max(clear_indices) < cancel_idx
 
+    conn.close()
+
+
+class FakeSearchProvider:
+    """In-memory fake search provider for CLI research testing."""
+
+    def __init__(
+        self,
+        results: list[SearchResult] | None = None,
+        error: Exception | None = None,
+        api_key: str | None = "test_key",
+        provider_name: str = "Tavily",
+    ) -> None:
+        self.results = results if results is not None else []
+        self.error = error
+        self.api_key = api_key
+        self.provider_name = provider_name
+        self.queries: list[str] = []
+        self.close_count = 0
+
+    def search(self, query: str, count: int = 5) -> list[SearchResult]:
+        self.queries.append(query)
+        if self.error is not None:
+            raise self.error
+        return self.results
+
+    def close(self) -> None:
+        self.close_count += 1
+
+    def __enter__(self) -> "FakeSearchProvider":
+        return self
+
+    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+        self.close()
+
+
+def test_cli_help_displays_research_and_search_commands() -> None:
+    """Verify /help output includes /research and /search command documentation."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    provider = FakeProvider()
+    inputs = iter(["/help", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=provider,
+        repository=repo,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert "/research <question>" in full_output
+    assert "/search <query>" in full_output
+    conn.close()
+
+
+def test_cli_research_command_success() -> None:
+    """Verify /research executes search, shows disclosure, synthesizes answer, and displays sources."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider(
+        results=[
+            SearchResult(
+                title="Python 3.12 Release",
+                url="https://docs.python.org/3.12/",
+                description="Python 3.12 introduces faster comprehension execution and improved tracebacks.",
+            ),
+        ]
+    )
+    fake_llm = FakeProvider(
+        default_response="Python 3.12 includes performance improvements and clearer error messages [1]."
+    )
+    inputs = iter(["/research what is python 3.12", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+
+    # 1. Network disclosure is displayed
+    disclosure_msg = (
+        "[Web Research] Query will be sent to external Tavily Search API; "
+        "retrieved web snippets will be passed to the local Ollama model."
+    )
+    assert disclosure_msg in full_output
+
+    # 2. Search query was passed accurately
+    assert fake_search.queries == ["what is python 3.12"]
+
+    # 3. LLM synthesis received prompt framing
+    assert len(fake_llm.chat_history) == 1
+    llm_prompt = fake_llm.chat_history[0][0]["content"]
+    assert "https://docs.python.org/3.12/" in llm_prompt
+    assert "what is python 3.12" in llm_prompt
+
+    # 4. Rendered output contains synthesized answer and deterministic source footer
+    assert "Python 3.12 includes performance improvements and clearer error messages [1]." in full_output
+    assert "Sources:" in full_output
+    assert "[1] Python 3.12 Release: https://docs.python.org/3.12/" in full_output
+
+    # 5. Disclosure occurs before the final answer in output sequence
+    disclosure_idx = full_output.index(disclosure_msg)
+    answer_idx = full_output.index("Python 3.12 includes performance improvements")
+    assert disclosure_idx < answer_idx
+
+    # 6. Provider resources closed on exit
+    assert fake_search.close_count == 1
+    assert fake_llm.close_count == 1
+    conn.close()
+
+
+def test_cli_research_missing_question_shows_usage() -> None:
+    """Verify /research with no question displays usage and makes no network or LLM calls."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider()
+    fake_llm = FakeProvider()
+    inputs = iter(["/research", "/research   ", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert "Usage: /research <question>" in full_output
+    assert "[Web Research]" not in full_output
+    assert fake_search.queries == []
+    assert len(fake_llm.chat_history) == 0
+    conn.close()
+
+
+def test_cli_research_missing_api_key_shows_guidance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify /research without configured API key displays actionable guidance without network call."""
+    monkeypatch.delenv("AMANE_TAVILY_API_KEY", raising=False)
+    monkeypatch.delenv("AMANE_ENDLESS_SEARCH_KEY", raising=False)
+    settings = Settings.from_env(ollama_base_url="http://localhost:11434", model_name="qwen2.5:3b")
+    assert settings.tavily_api_key is None
+    assert settings.endless_search_key is None
+
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_llm = FakeProvider()
+    inputs = iter(["/research how does endless search work", "/exit"])
+    outputs: list[str] = []
+
+    # Using default provider resolution by passing search_provider=None
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        settings=settings,
+        search_provider=None,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert "[Error] Search API key is not configured." in full_output
+    assert "AMANE_TAVILY_API_KEY" in full_output
+    assert "AMANE_ENDLESS_SEARCH_KEY" in full_output
+    assert "[Web Research]" not in full_output
+    assert len(fake_llm.chat_history) == 0
+    conn.close()
+
+
+def test_cli_research_zero_results_shows_clear_message() -> None:
+    """Verify /research with zero search results displays clear message without invoking LLM."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider(results=[])
+    fake_llm = FakeProvider()
+    inputs = iter(["/research non-existent obscure query 99999", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert "[Web Research]" in full_output
+    assert "No relevant web sources were found to answer this question." in full_output
+    assert len(fake_llm.chat_history) == 0
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    "error_cls,error_msg,expected_tag",
+    [
+        (SearchAuthenticationError, "Invalid subscription token", "[Search Authentication Error]"),
+        (SearchRateLimitError, "Too many requests", "[Search Rate Limit Error]"),
+        (SearchTimeoutError, "Request timed out after 10.0s", "[Search Timeout Error]"),
+        (SearchConnectionError, "DNS resolution failed", "[Search Connection Error]"),
+        (SearchError, "Upstream server returned error 500", "[Search Error]"),
+    ],
+)
+def test_cli_research_search_errors_handling(
+    error_cls: type[Exception], error_msg: str, expected_tag: str
+) -> None:
+    """Verify search exceptions are caught, sanitized, and reported gracefully without crash."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider(error=error_cls(error_msg))
+    fake_llm = FakeProvider()
+    inputs = iter(["/research failing query", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert expected_tag in full_output
+    assert error_msg in full_output
+    assert "Traceback" not in full_output
+    assert len(fake_llm.chat_history) == 0
+    conn.close()
+
+
+def test_cli_research_llm_synthesis_error_handling() -> None:
+    """Verify local LLM errors during synthesis are handled gracefully without crashing REPL."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider(
+        results=[SearchResult(title="Doc", url="https://example.com", description="Desc")]
+    )
+    fake_llm = FakeProvider(responses=[ProviderConnectionError("Ollama daemon unavailable")])
+    inputs = iter(["/research some question", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert "[Model Error] Ollama daemon unavailable" in full_output
+    assert "Traceback" not in full_output
+    conn.close()
+
+
+def test_cli_research_keyboard_interrupt_handling() -> None:
+    """Verify KeyboardInterrupt during research cancels cleanly without exiting REPL."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+
+    class InterruptSearchProvider(FakeSearchProvider):
+        def search(self, query: str, count: int = 5) -> list[SearchResult]:
+            raise KeyboardInterrupt()
+
+    fake_search = InterruptSearchProvider()
+    fake_llm = FakeProvider()
+    inputs = iter(["/research query to cancel", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert "[Research cancelled by user]" in full_output
+    conn.close()
+
+
+def test_cli_research_repl_continues_after_failure() -> None:
+    """Verify the REPL remains completely usable for ordinary chat after a failed research command."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider(error=SearchTimeoutError("Network timeout"))
+    fake_llm = FakeProvider(default_response="Ordinary response after failure.")
+    inputs = iter([
+        "/research timeout query",
+        "Hello Amane, ordinary chat turn",
+        "/exit",
+    ])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert "[Search Timeout Error] Network timeout" in full_output
+    assert "Amane: Ordinary response after failure." in full_output
+
+    # Verify ordinary chat turn was persisted, but failed research was NOT persisted
+    convs = repo.list_conversations()
+    assert len(convs) == 1
+    messages = repo.get_messages(convs[0].id)
+    assert len(messages) == 2
+    assert messages[0].content == "Hello Amane, ordinary chat turn"
+    assert messages[1].content == "Ordinary response after failure."
+    conn.close()
+
+
+def test_cli_ordinary_chat_never_invokes_search() -> None:
+    """Verify ordinary chat messages never trigger web search or research engine."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider(
+        results=[SearchResult(title="Unused", url="https://unused.com", description="Unused")]
+    )
+    fake_llm = FakeProvider(default_response="Normal chat response.")
+    inputs = iter([
+        "Hello there!",
+        "Research shows that cats sleep a lot.",
+        "Search the database for my notes.",
+        "/exit",
+    ])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    assert fake_search.queries == []
+    full_output = "\n".join(outputs)
+    assert "[Web Research]" not in full_output
+    assert "[Web Search]" not in full_output
+
+    # All three regular messages handled by Ollama
+    convs = repo.list_conversations()
+    messages = repo.get_messages(convs[0].id)
+    assert len(messages) == 6  # 3 turns * 2
+    conn.close()
+
+
+def test_cli_similar_looking_commands_not_mistaken() -> None:
+    """Verify command prefixing does not trigger research on similar commands or words."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider()
+    fake_llm = FakeProvider()
+    inputs = iter([
+        "/researcher something",
+        "/searching something",
+        "/exit",
+    ])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert "[Unknown command '/researcher something'. Type /help for available commands.]" in full_output
+    assert "[Unknown command '/searching something'. Type /help for available commands.]" in full_output
+    assert fake_search.queries == []
+    assert "[Web Research]" not in full_output
+    conn.close()
+
+
+def test_cli_research_does_not_mutate_memory_or_sqlite() -> None:
+    """Verify explicit web research never writes findings to SQLite turns or long-term memories."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider(
+        results=[
+            SearchResult(
+                title="Endless Search Info",
+                url="https://search.endless.sbs/docs",
+                description="Endless Search API documentation and features.",
+            )
+        ]
+    )
+    fake_llm = FakeProvider(default_response="Endless search is privacy-focused [1].")
+    inputs = iter(["/research what is endless search", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+
+    # Ensure zero turns persisted to conversation
+    convs = repo.list_conversations()
+    assert len(convs) == 1
+    messages = repo.get_messages(convs[0].id)
+    assert len(messages) == 0
+
+    # Ensure zero memories created
+    memories = repo.retrieve_memories(limit=10)
+    assert len(memories) == 0
+    conn.close()
+
+
+def test_cli_search_provider_resources_closed_on_exit() -> None:
+    """Verify search provider close() is called during REPL teardown."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider()
+    fake_llm = FakeProvider()
+    inputs = iter(["/exit"])
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+    )
+
+    assert exit_code == 0
+    assert fake_search.close_count == 1
+    assert fake_llm.close_count == 1
+    conn.close()
+
+
+def test_cli_search_command_success_and_formatting() -> None:
+    """Verify /search displays titles, URLs, and snippets without invoking LLM or persisting."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider(
+        results=[
+            SearchResult(
+                title="Python Website",
+                url="https://www.python.org",
+                description="Python programming language official website.",
+            ),
+            SearchResult(
+                title="Python Docs",
+                url="https://docs.python.org",
+                description="Official documentation for Python.",
+            ),
+        ]
+    )
+    fake_llm = FakeProvider()
+    inputs = iter(["/search python official site", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+
+    # 1. Web Search disclosure is displayed
+    assert "[Web Search] Query will be sent to external Tavily Search API." in full_output
+
+    # 2. Results formatting
+    assert "Search results for 'python official site':" in full_output
+    assert "[1] Python Website" in full_output
+    assert "URL: https://www.python.org" in full_output
+    assert "Snippet: Python programming language official website." in full_output
+    assert "[2] Python Docs" in full_output
+    assert "URL: https://docs.python.org" in full_output
+
+    # 3. LLM was NOT invoked
+    assert len(fake_llm.chat_history) == 0
+
+    # 4. Nothing was persisted to SQLite
+    convs = repo.list_conversations()
+    assert len(repo.get_messages(convs[0].id)) == 0
+    conn.close()
+
+
+def test_cli_search_command_missing_query_shows_usage() -> None:
+    """Verify /search without query shows usage instructions."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider()
+    fake_llm = FakeProvider()
+    inputs = iter(["/search", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert "Usage: /search <query>" in full_output
+    assert fake_search.queries == []
+    conn.close()
+
+
+def test_cli_search_command_zero_results() -> None:
+    """Verify /search with zero results outputs no search results found."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider(results=[])
+    fake_llm = FakeProvider()
+    inputs = iter(["/search query with no hits", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert "No search results found for query." in full_output
+    conn.close()
+
+
+def test_cli_search_command_error_handling() -> None:
+    """Verify /search handles search provider errors gracefully."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider(error=SearchRateLimitError("Rate limit reached"))
+    fake_llm = FakeProvider()
+    inputs = iter(["/search query", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert "[Search Rate Limit Error] Rate limit reached" in full_output
+    assert "Traceback" not in full_output
+    conn.close()
+
+
+
+def test_cli_research_endless_fallback_shows_disclosure() -> None:
+    """Verify EndlessSearchProvider fallback displays Endless disclosure when active."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider(
+        provider_name="Endless",
+        results=[
+            SearchResult(
+                title="Endless Search",
+                url="https://search.endless.sbs",
+                description="Endless search engine.",
+            )
+        ],
+    )
+    fake_llm = FakeProvider(default_response="Endless search answer [1].")
+    inputs = iter(["/research test endless fallback", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert "[Web Research] Query will be sent to external Endless Search API;" in full_output
+    conn.close()
+
+
+def test_cli_search_endless_fallback_shows_disclosure() -> None:
+    """Verify EndlessSearchProvider fallback displays Endless disclosure for /search."""
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_search = FakeSearchProvider(
+        provider_name="Endless",
+        results=[
+            SearchResult(
+                title="Endless Search",
+                url="https://search.endless.sbs",
+                description="Endless search engine.",
+            )
+        ],
+    )
+    fake_llm = FakeProvider()
+    inputs = iter(["/search test endless search", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        search_provider=fake_search,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert "[Web Search] Query will be sent to external Endless Search API." in full_output
+    conn.close()
+
+
+def test_cli_search_missing_api_key_shows_guidance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify /search without configured API key displays actionable guidance mentioning Tavily and Endless."""
+    monkeypatch.delenv("AMANE_TAVILY_API_KEY", raising=False)
+    monkeypatch.delenv("AMANE_ENDLESS_SEARCH_KEY", raising=False)
+    settings = Settings.from_env(ollama_base_url="http://localhost:11434", model_name="qwen2.5:3b")
+
+    conn = connect_db(":memory:")
+    repo = ConversationRepository(conn)
+    fake_llm = FakeProvider()
+    inputs = iter(["/search test query without key", "/exit"])
+    outputs: list[str] = []
+
+    exit_code = run_repl(
+        provider=fake_llm,
+        repository=repo,
+        settings=settings,
+        search_provider=None,
+        input_fn=lambda _: next(inputs),
+        print_fn=outputs.append,
+    )
+
+    assert exit_code == 0
+    full_output = "\n".join(outputs)
+    assert "[Error] Search API key is not configured." in full_output
+    assert "AMANE_TAVILY_API_KEY" in full_output
+    assert "AMANE_ENDLESS_SEARCH_KEY" in full_output
+    assert "[Web Search]" not in full_output
     conn.close()

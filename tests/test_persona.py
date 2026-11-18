@@ -36,3 +36,18 @@ def test_persona_contains_core_identity_and_traits() -> None:
 
     # Grounded companion boundaries
     assert "flattery" in prompt_lower or "dependency" in prompt_lower
+
+
+def test_persona_canonical_identity_and_name_consistency() -> None:
+    """Verify that persona explicitly enforces canonical name Amane and rejects introducing as Amani."""
+    prompt = DEFAULT_SYSTEM_PROMPT
+    prompt_lower = prompt.lower()
+
+    # Canonical name specification
+    assert "amane" in prompt_lower
+    assert "天音" in prompt
+    assert "canonical identity" in prompt_lower or "canonical name" in prompt_lower
+
+    # Rejection of introducing as Amani despite phonetic variants
+    assert "amani" in prompt_lower
+    assert "never introduce or refer to yourself as amani" in prompt_lower

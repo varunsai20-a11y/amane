@@ -183,3 +183,42 @@
   - Preserve the invariant that failed or interrupted generations never persist turns to `ConversationRepository`.
   - Print a clean `[Generation cancelled by user]` notification when `KeyboardInterrupt` occurs.
 - **Consequences:** Users receive clear, non-intrusive feedback that Amane is processing their prompt without garbling piped output or terminal history. Teardown is deterministically sequenced so background threads never race with main-thread output. Note that client-side cancellation aborts client waiting and prevents database persistence, but does not guarantee that Ollama ceases server-side generation.
+
+---
+
+## ADR-018: Explicit Web Research REPL Integration, Network Disclosure & Safe Synthesis Boundaries
+- **Status:** Accepted (Implemented in Checkpoint 15E)
+- **Context:** Amane needs up-to-date web research capability while strictly preserving its local-first, privacy-respecting core. Normal chat sessions must never access the internet without explicit user intent. When search is explicitly requested, queries travel across the network to external APIs (Brave Search), and retrieved web content represents untrusted external data that must be framed safely, isolated from persistent storage, and synthesized using the local Ollama model.
+- **Decision:**
+  - **Explicit Slash Commands Only:** Expose web research exclusively via `/research <question>` and search-only inspection via `/search <query>`. Ordinary chat turns, even those containing words like "search" or "research", remain 100% local and never initiate network connections.
+  - **Pre-Request Network Disclosure:** Display an explicit notice (`[Web Research] Query will be sent to external Brave Search API; retrieved web snippets will be passed to the local Ollama model.`) prior to making any external request.
+  - **Isolated Lifecycle & Credential Safety:** Use canonical `AMANE_BRAVE_API_KEY` for API authentication. Missing API keys produce actionable guidance without network attempts. The underlying HTTP client is initialized lazily, shared safely with the existing LLM provider, and closed reliably during REPL teardown in a `finally:` block.
+  - **Untrusted External Data Framing:** Search snippets are encapsulated in explicit boundaries (`[Web Research Sources (Untrusted Reference Data)]`) and escaped against tag injection before being passed to Ollama.
+  - **Deterministic Citations & Display Sanitization:** Grounded answers synthesize bracketed citations (`[1]`, `[2]`), accompanied by a deterministic `Sources:` footer. Terminal output is sanitized with `sanitize_terminal_text()`.
+  - **Zero Persistent Storage:** Web research interactions and findings are strictly omitted from SQLite conversation turn history (`add_turn()`) and long-term memory (`create_memory()`).
+- **Consequences:** Users can explicitly retrieve live web information and synthesized answers without sacrificing privacy or risking unintended network access in normal chat. Web content cannot poison long-term memory or mutate conversation history. Citations are produced by the local model and are bounded to retrieved snippets without full-page crawling.
+
+---
+
+## ADR-019: Migration to Endless Search API for Privacy-Preserving Web Research
+- **Status:** Accepted (Implemented in Checkpoint 17)
+- **Context:** Checkpoint 15 introduced web research and search capabilities via Brave Search API. To further align with Amane's privacy-first, local-first core principles and eliminate proprietary profiling, ad-weighted results, and subscription barriers, the search provider backend is transitioned to Endless Search (`https://search.endless.sbs/docs`). Endless Search is an open, privacy-first metasearch engine powered by SearXNG that offers structured JSON results across multiple search engines without query tracking, advertising profiling, or behavioral logging. It also provides a generous free tier of 200 requests per day for developers and AI agents.
+- **Decision:**
+  - **Provider Architecture:** Replace `BraveSearchProvider` with `EndlessSearchProvider` implementing the existing `SearchProvider` protocol. The provider targets `https://search.endless.sbs/api/v1/search` with query parameters (`q`, `type=web`) and `X-API-Key` header authentication.
+  - **Configuration & Environment:** Replace `AMANE_BRAVE_API_KEY` with `AMANE_ENDLESS_SEARCH_KEY` (resolved in `Settings.endless_search_key`, redacted in string/repr outputs). Retain `AMANE_SEARCH_TIMEOUT` and `AMANE_MAX_SEARCH_RESULTS`.
+  - **Data Normalization & Resilience:** Parse SearXNG structured responses mapping `content` (with fallbacks to `snippet` / `description`) into `SearchResult.description`, `publishedDate` into `SearchResult.published_date`, and engine metadata into `SearchResult.extra`. Apply URL scheme validation (`http`/`https`), canonical deduplication, and result count bounds.
+  - **CLI Disclosure & Teardown:** Update terminal disclosures to reference Endless Search (`[Web Research] Query will be sent to external Endless Search API...` and `[Web Search] Query will be sent to external Endless Search API.`). Maintain strict resource cleanup (`active_search_provider.close()`) on exit and complete omission of research turns from SQLite persistence.
+- **Consequences:** Amane retains its complete research and citation synthesis architecture while utilizing a privacy-respecting, metasearch aggregator. Normal chat sessions remain strictly local. The migration requires users to configure `AMANE_ENDLESS_SEARCH_KEY` instead of `AMANE_BRAVE_API_KEY`.
+
+---
+
+## ADR-020: Adoption of Tavily Search API as Primary Provider with Endless Fallback
+- **Status:** Accepted (Implemented in Checkpoint 19B)
+- **Context:** Following connection unreliability and availability issues with hosted community SearXNG endpoints (Endless Search) on Windows, and having confirmed that containerized SearXNG is unavailable without WSL2/Hyper-V, Amane required a reliable, no-card, native REST web search provider designed specifically for AI agent retrieval. Tavily Search API provides an official REST endpoint (`POST https://api.tavily.com/search`) optimized for LLM answer synthesis, structured search snippets, a generous free tier of 1,000 monthly credits without requiring a payment card, deterministic rate limit codes (`429`, `432`, `433`), and standard Bearer token authentication.
+- **Decision:**
+  - **Tavily Provider Implementation:** Implement `TavilySearchProvider` in `src/amane/research/tavily.py` conforming to the `SearchProvider` protocol. Use standard `httpx.Client` without adding external SDKs.
+  - **Request Contract:** Execute `POST https://api.tavily.com/search` with header `Authorization: Bearer <API_KEY>` and JSON payload specifying `query`, `search_depth="basic"`, `topic="general"`, `max_results=min(count, 20)`, `include_answer=False`, `include_raw_content=False`, and `include_usage=True`.
+  - **Provider Hierarchy & Fallback:** Configure `TavilySearchProvider` as the primary search provider when `AMANE_TAVILY_API_KEY` is present. Maintain `EndlessSearchProvider` as a supported secondary fallback when `AMANE_ENDLESS_SEARCH_KEY` is configured and Tavily is absent. If neither key is configured, provide clear actionable terminal guidance pointing to both environment variables.
+  - **Disclosure & Error Translation:** Dynamically update network disclosures in `/research` and `/search` to explicitly display the active provider name (`Tavily` or `Endless`). Map HTTP `401`/`403` to `SearchAuthenticationError`, `429`/`432`/`433` to `SearchRateLimitError`, and `5xx` to `SearchError`. Classify connection exceptions into DNS resolution failures, connection refused, or TLS handshake errors.
+  - **Persistence & Privacy Invariants:** Research queries and search snippets are strictly excluded from SQLite database persistence and long-term memory. Search snippets remain untrusted reference data within XML delimiter tags. Secret tokens are strictly redacted from `repr`, `str`, and exception messages.
+- **Consequences:** Amane gains reliable, production-grade search capabilities for local Ollama research on Windows without requiring Docker, WSL2, or a payment card. Users can configure `AMANE_TAVILY_API_KEY` for 1,000 free monthly queries, or retain `AMANE_ENDLESS_SEARCH_KEY` as a secondary fallback.

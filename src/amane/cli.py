@@ -17,7 +17,19 @@ from amane.providers.base import (
     ProviderResponseError,
     ProviderTimeoutError,
 )
+from amane.jobs_cli import handle_jobs_command
+from amane.vault.cli_handler import handle_vault_command
+from amane.voice.cli_mode import run_voice_mode
+from amane.voice.session_manager import VoiceSessionManager
 from amane.providers.ollama import OllamaProvider
+from amane.research.base import (
+    SearchAuthenticationError,
+    SearchConnectionError,
+    SearchError,
+    SearchProvider,
+    SearchRateLimitError,
+    SearchTimeoutError,
+)
 from amane.storage.db import connect_db
 from amane.storage.repository import (
     AmbiguousConversationIdError,
@@ -625,15 +637,180 @@ def handle_clear_command(
         return current_conv
 
 
+def handle_listen_command(
+    cmd_arg: str,
+    monitoring_service: Any,
+    settings: Settings,
+    print_fn: Callable[[str], None] = print,
+    service_factory: Callable[..., Any] | None = None,
+) -> Any:
+    """Handle /listen [start|stop|status] continuous microphone monitoring command.
+
+    Args:
+        cmd_arg: Subcommand string ('start', 'stop', 'status', or empty).
+        monitoring_service: Active MicrophoneMonitoringService instance or None.
+        settings: Current application Settings.
+        print_fn: Output printing function.
+        service_factory: Optional factory callable for creating MicrophoneMonitoringService (for testing).
+
+    Returns:
+        The active or updated MicrophoneMonitoringService instance, or None.
+    """
+    subcommand = cmd_arg.strip().lower()
+
+    if not subcommand:
+        if monitoring_service is not None and (
+            getattr(monitoring_service, "is_listening", False)
+            or getattr(monitoring_service, "is_paused", False)
+        ):
+            subcommand = "status"
+        else:
+            print_fn("Usage: /listen [start|stop|status]")
+            print_fn("  /listen start   - Begin continuous microphone monitoring")
+            print_fn("  /listen stop    - Stop continuous monitoring and release microphone")
+            print_fn("  /listen status  - View monitoring metrics and hardware status")
+            print_fn("  /listen engine  - View or configure wake-word engine (reazonspeech|sherpa)\n")
+            return monitoring_service
+
+    if subcommand.startswith("engine"):
+        parts = subcommand.split()
+        if len(parts) == 1:
+            current_engine = getattr(settings, "voice_wake_word_engine", "sherpa")
+            jp_enabled = getattr(settings, "voice_japanese_wake_word_enabled", False)
+            print_fn(f"[Wake-Word Engine: {current_engine} (Japanese wake word enabled: {jp_enabled})]")
+            print_fn("Usage: /listen engine [reazonspeech|sherpa]\n")
+            return monitoring_service
+        target_engine = parts[1].strip().lower()
+        if target_engine not in ("reazonspeech", "sherpa"):
+            print_fn(f"[Invalid engine '{target_engine}'. Supported: 'reazonspeech', 'sherpa']\n")
+            return monitoring_service
+        object.__setattr__(settings, "voice_wake_word_engine", target_engine)
+        object.__setattr__(settings, "voice_japanese_wake_word_enabled", target_engine == "reazonspeech")
+        print_fn(f"[Wake-word engine set to '{target_engine}'. (Applies on next start)]\n")
+        return monitoring_service
+
+    if subcommand == "status":
+        active_engine = getattr(settings, "voice_wake_word_engine", "sherpa")
+        if monitoring_service is None or not hasattr(monitoring_service, "get_status"):
+            print_fn("[Microphone Monitoring Status]")
+            print_fn("  State: STOPPED (inactive)")
+            print_fn(f"  Input Device: {settings.voice_input_device or 'Default'}")
+            print_fn(f"  Engine: {active_engine}")
+            print_fn("  VAD: Silero ONNX (16 kHz, 32 ms chunks, CPU)")
+            if active_engine == "reazonspeech" or getattr(settings, "voice_japanese_wake_word_enabled", False):
+                print_fn("  Wake Word: ReazonSpeech INT8 ASR ('天音 / あまね / アマネ / Amane')\n")
+            else:
+                print_fn("  Wake Word: GigaSpeech Zipformer ('Amane')\n")
+            return monitoring_service
+
+        status = monitoring_service.get_status()
+        eng_name = status.get("engine", active_engine)
+        print_fn("[Microphone Monitoring Status]")
+        print_fn(f"  State: {status.get('state', 'UNKNOWN')}")
+        print_fn(f"  Engine: {eng_name}")
+        print_fn(f"  Device: {status.get('device', 'Default')}")
+        print_fn(f"  Audio Format: {status.get('sample_rate', 16000)} Hz mono, chunk={status.get('chunk_size', 512)} samples")
+        print_fn(f"  VAD Gate: {'Enabled' if status.get('vad_enabled') else 'Disabled'}")
+        print_fn(f"  Chunks Captured: {status.get('chunks_captured', 0)}")
+        print_fn(f"  Chunks Processed: {status.get('chunks_processed', 0)}")
+        print_fn(f"  Speech Chunks: {status.get('speech_chunks', 0)}")
+        print_fn(f"  Wake-Word Detections: {status.get('wake_word_detections', 0)}")
+        print_fn(f"  Queue Level: {status.get('queue_current', 0)}/{status.get('queue_max', 100)} (peak: {status.get('queue_peak', 0)})")
+        print_fn(f"  Dropped Chunks: {status.get('dropped_chunks', 0)}")
+        avg_lat = status.get('avg_chunk_latency_ms', 0.0)
+        print_fn(f"  Avg Inference Latency: {avg_lat:.2f} ms")
+        if status.get("last_error"):
+            print_fn(f"  Last Error: {status['last_error']}")
+        print_fn("")
+        return monitoring_service
+
+    elif subcommand == "start":
+        if not settings.voice_enabled:
+            print_fn("[Voice features are disabled in configuration. Set AMANE_VOICE_ENABLED=true to enable.]\n")
+            return monitoring_service
+
+        if monitoring_service is not None and getattr(monitoring_service, "is_listening", False):
+            print_fn("[Continuous microphone monitoring is already active.]\n")
+            return monitoring_service
+
+        engine = getattr(settings, "voice_wake_word_engine", "sherpa")
+        use_japanese = getattr(settings, "voice_japanese_wake_word_enabled", False) or engine == "reazonspeech"
+
+        if monitoring_service is None:
+            if service_factory is not None:
+                monitoring_service = service_factory()
+            else:
+                from amane.voice.microphone_monitoring_service import MicrophoneMonitoringService
+
+                jp_verifier = None
+                if use_japanese:
+                    try:
+                        from amane.voice.japanese_wake_word_verifier import JapaneseWakeWordVerifier
+                        jp_verifier = JapaneseWakeWordVerifier()
+                    except Exception as exc:
+                        print_fn(f"[Japanese Wake-Word Error] Could not initialize ReazonSpeech: {exc}\n")
+                        return monitoring_service
+
+                def _wake_word_callback(res: Any) -> None:
+                    tokens_info = f" [{' '.join(res.tokens)}]" if getattr(res, "tokens", None) else ""
+                    if not tokens_info and getattr(res, "raw_text", None):
+                        tokens_info = f" [raw: '{res.raw_text}']"
+                    kw = getattr(res, "keyword", "Amane")
+                    ts = getattr(res, "timestamp_seconds", None)
+                    ts_info = f" at {ts:.2f}s" if ts is not None else ""
+                    print_fn(f"\n[Wake word detected: '{kw}'{ts_info}{tokens_info}]")
+
+                monitoring_service = MicrophoneMonitoringService(
+                    device=settings.voice_input_device,
+                    chunk_size=settings.voice_monitoring_chunk_size,
+                    on_wake_word=_wake_word_callback,
+                    japanese_verifier=jp_verifier,
+                    wake_word_engine="reazonspeech" if use_japanese else "sherpa",
+                )
+
+        try:
+            monitoring_service.start()
+            print_fn("[Continuous microphone monitoring started.]")
+            if use_japanese:
+                print_fn("[Listening for wake words '天音 / あまね / アマネ / Amane' via Silero VAD + ReazonSpeech INT8 ASR (CPU only)...]")
+            else:
+                print_fn("[Listening for wake word 'Amane' via local Silero VAD + sherpa-onnx (CPU only)...]")
+            print_fn("[Type '/listen stop' to release microphone.]\n")
+        except Exception as exc:
+            print_fn(f"[Microphone Monitoring Error] {exc}\n")
+        return monitoring_service
+
+    elif subcommand == "stop":
+        if monitoring_service is None or (
+            not getattr(monitoring_service, "is_listening", False)
+            and not getattr(monitoring_service, "is_paused", False)
+        ):
+            print_fn("[Continuous microphone monitoring is not active.]\n")
+            return monitoring_service
+
+        try:
+            monitoring_service.stop()
+            print_fn("[Continuous microphone monitoring stopped. Microphone hardware released.]\n")
+        except Exception as exc:
+            print_fn(f"[Error stopping monitoring] {exc}\n")
+        return monitoring_service
+
+    else:
+        print_fn(f"Unknown subcommand: '{cmd_arg}'. Usage: /listen [start|stop|status]\n")
+        return monitoring_service
+
+
 def run_repl(
     provider: LLMProvider | None = None,
     repository: ConversationRepository | None = None,
     conversation_id: str | None = None,
     settings: Settings | None = None,
+    search_provider: SearchProvider | None = None,
     input_fn: Callable[[str], str] = input,
     print_fn: Callable[[str], None] = print,
     output_stream: Any = sys.stdout,
     activity_indicator_cls: type[ActivityIndicator] | None = None,
+    monitoring_service: Any | None = None,
 ) -> int:
     """Run the interactive terminal REPL loop.
 
@@ -671,6 +848,35 @@ def run_repl(
         repository = ConversationRepository(conn, own_connection=True)
 
     session_active = False
+
+    # Initialize Agent Orchestration and Task Memory (M6 / M7.1)
+    from amane.agent import AgentOrchestrator, TaskMemoryManager, TaskIntent, TaskStatus, format_tool_result, handle_task_follow_up
+    from amane.agent.permissions import PermissionManager
+    from amane.agent.tools import create_default_tool_registry
+
+    conn = getattr(repository, "_conn", None)
+    task_memory = TaskMemoryManager(conn, conversation_repo=repository) if conn else None
+    if task_memory:
+        try:
+            task_memory.recover_interrupted_tasks()
+        except Exception:
+            pass
+
+    def _agent_confirm(p: str, ctx: Any) -> bool:
+        try:
+            ans = input_fn(f"\n{p} ")
+            return ans.strip().lower() in ("yes", "y")
+        except Exception:
+            return False
+
+    agent_orchestrator = AgentOrchestrator(
+        provider=provider,
+        tool_registry=create_default_tool_registry(search_provider=search_provider),
+        permission_manager=PermissionManager(confirmation_callback=_agent_confirm),
+        progress_callback=lambda step, msg: print_fn(f"[Task Progress] {msg}"),
+        system_prompt=settings.system_prompt,
+    )
+
     try:
         model_display = f" (Model: {settings.model_name})"
         if conversation_id is not None:
@@ -761,6 +967,15 @@ def run_repl(
                     print_fn("  /memories [category]          List stored memories")
                     print_fn("  /forget <id>                  Delete a memory by ID")
                     print_fn("  /memory-help                  Show detailed memory management help")
+                    print_fn("  /research <question>          Search web and synthesize answer with local model")
+                    print_fn("  /search <query>               Direct web search without LLM synthesis")
+                    print_fn("  /jobs [subcommand]            Manage jobs, applications, and form filling")
+                    print_fn("  /vault [subcommand]           Manage CV vault, master profile, and documents")
+                    print_fn("  /tasks [list|cancel|show]     Inspect or manage agent task execution")
+                    print_fn("  /voice                        Enter interactive modal voice mode (push-to-talk)")
+                    print_fn("  /listen [start|stop|status|engine] Continuous microphone monitoring & wake-word spotting")
+                    print_fn("  /speak <text>                 Synthesize and play Japanese speech with VOICEVOX")
+                    print_fn("  /voices                       List available VOICEVOX speakers, styles, and terms")
                     print_fn("  /exit, /quit                  Exit Amane\n")
                     continue
                 elif cmd_name == "/status":
@@ -806,9 +1021,478 @@ def run_repl(
                 elif cmd_name in ("/update", "/update-memory"):
                     handle_update_memory_command(cmd_arg, repository, print_fn)
                     continue
+                elif cmd_name == "/tasks":
+                    sub = cmd_arg.strip().lower()
+                    if sub.startswith("cancel"):
+                        if agent_orchestrator:
+                            agent_orchestrator.cancel_active_task()
+                            print_fn("[Agent] Active task cancellation requested.\n")
+                        else:
+                            print_fn("[Agent] No active task orchestrator.\n")
+                        continue
+                    elif sub.startswith("show"):
+                        parts = sub.split()
+                        if len(parts) < 2:
+                            print_fn("Usage: /tasks show <task_id> [start] [end]\n")
+                            continue
+                        t_id = parts[1]
+                        task = task_memory.get_task(t_id) if task_memory else None
+                        if not task:
+                            print_fn(f"[Agent] Task '{t_id}' not found.\n")
+                            continue
+
+                        # Parse optional pagination
+                        start_idx = 0
+                        limit = 25
+                        if len(parts) >= 3:
+                            try:
+                                p_start = int(parts[2])
+                                if len(parts) >= 4:
+                                    p_end = int(parts[3])
+                                    if p_start <= 0 or p_end < p_start:
+                                        print_fn(f"[Error] Invalid pagination range: start={p_start}, end={p_end}. Start must be >= 1 and end >= start.\n")
+                                        continue
+                                    start_idx = p_start - 1
+                                    limit = (p_end - p_start) + 1
+                                else:
+                                    if p_start <= 0:
+                                        print_fn(f"[Error] Invalid pagination start: {p_start}. Must be >= 1.\n")
+                                        continue
+                                    start_idx = p_start - 1
+                            except ValueError:
+                                print_fn(f"[Error] Invalid pagination parameters: '{' '.join(parts[2:])}'. Expected integers.\n")
+                                continue
+
+                        print_fn(f"[Task {task.id}] Goal: {task.goal} [{task.status.value}]")
+                        for s in task.steps:
+                            res_str = f" -> {s.result.output_summary}" if s.result else ""
+                            print_fn(f"  [{s.status.value}] {s.title} ({s.tool_name}){res_str}")
+                            if s.result:
+                                formatted_data, _, _ = format_tool_result(
+                                    tool_name=s.tool_name,
+                                    data=s.result.data,
+                                    start_index=start_idx,
+                                    limit=limit,
+                                    arguments=s.arguments,
+                                    success=s.result.success,
+                                    error_message=s.result.error_message,
+                                )
+                                print_fn(f"\n{formatted_data}\n")
+                        print_fn("")
+                        continue
+                    else:
+                        tasks = task_memory.list_tasks(limit=10) if task_memory else []
+                        if not tasks:
+                            print_fn("No recorded agent tasks.\n")
+                            continue
+                        print_fn("[Recent Agent Tasks]")
+                        for t in tasks:
+                            print_fn(f"  [{t.status.value}] {t.id} - {t.goal[:40]} ({len(t.steps)} steps)")
+                        print_fn("")
+                        continue
+                elif cmd_name == "/jobs":
+                    handle_jobs_command(cmd_arg, repository, print_fn=print_fn)
+                    continue
+                elif cmd_name == "/vault":
+                    handle_vault_command(cmd_arg, repository, print_fn=print_fn)
+                    continue
+                elif cmd_name == "/listen":
+                    monitoring_service = handle_listen_command(
+                        cmd_arg=cmd_arg,
+                        monitoring_service=monitoring_service,
+                        settings=settings,
+                        print_fn=print_fn,
+                    )
+                    continue
+                elif cmd_name == "/voice":
+                    if monitoring_service is not None and getattr(monitoring_service, "is_listening", False):
+                        print_fn("[Stopping continuous monitoring before entering interactive voice mode...]")
+                        try:
+                            monitoring_service.stop()
+                        except Exception:
+                            pass
+                    if not settings.voice_enabled:
+                        print_fn("[Voice mode is disabled in configuration. Set AMANE_VOICE_ENABLED=true to enable.]\n")
+                        continue
+                    from amane.voice.audio_input import AudioInput
+                    from amane.voice.audio_output import AudioOutput
+                    from amane.voice.stt_model_manager import STTModelManager
+                    from amane.voice.stt_runtime import WhisperCppRuntime
+                    from amane.voice.transcription_service import AudioTranscriptionService
+
+                    audio_in = AudioInput(
+                        sample_rate=settings.voice_sample_rate,
+                        channels=settings.voice_channels,
+                        device=settings.voice_input_device,
+                        max_duration_seconds=settings.voice_max_recording_seconds,
+                    )
+                    audio_out = AudioOutput(
+                        device=settings.voice_output_device,
+                    )
+                    session_manager = VoiceSessionManager(
+                        audio_input=audio_in,
+                        audio_output=audio_out,
+                        min_recording_seconds=settings.voice_min_recording_seconds,
+                        sample_rate=settings.voice_sample_rate,
+                    )
+                    transcription_service = None
+                    if settings.voice_stt_enabled:
+                        model_mgr = STTModelManager(models_dir=settings.voice_stt_model_dir)
+                        runtime = WhisperCppRuntime()
+                        transcription_service = AudioTranscriptionService(
+                            runtime=runtime,
+                            model_manager=model_mgr,
+                            model_name=settings.voice_stt_model,
+                            language=settings.voice_stt_language,
+                            cpu_threads=settings.voice_stt_cpu_threads,
+                            timeout_seconds=settings.voice_stt_timeout_seconds,
+                        )
+
+                    synthesis_service = None
+                    if settings.voice_tts_enabled:
+                        from amane.voice.tts_model_manager import TTSModelManager
+                        from amane.voice.tts_runtime import VoicevoxRuntime
+                        from amane.voice.tts_speaker_manager import VoicevoxSpeakerManager
+                        from amane.voice.synthesis_service import AudioSynthesisService
+
+                        tts_model_mgr = TTSModelManager(base_dir=settings.voice_tts_dir)
+                        tts_runtime = VoicevoxRuntime(model_manager=tts_model_mgr)
+                        tts_speaker_mgr = VoicevoxSpeakerManager()
+                        synthesis_service = AudioSynthesisService(
+                            runtime=tts_runtime,
+                            speaker_manager=tts_speaker_mgr,
+                            audio_output=audio_out,
+                            default_speaker_id=settings.voice_tts_speaker_id,
+                            default_speed=settings.voice_tts_speed,
+                            default_volume=settings.voice_tts_volume,
+                        )
+
+                    conversation_engine = None
+                    if settings.voice_conversation_enabled and provider is not None:
+                        def _voice_conv_engine(user_prompt_text: str) -> str:
+                            # Route actionable requests to agent orchestrator
+                            v_intent = agent_orchestrator.planner.classify_intent(user_prompt_text)
+                            if v_intent in (TaskIntent.LOCAL_INSPECTION, TaskIntent.FILE_OPERATION, TaskIntent.MULTI_STEP_TASK):
+                                resp = agent_orchestrator.process_request(user_prompt_text)
+                                repository.add_turn(conversation.id, user_prompt_text, resp)
+                                if task_memory and agent_orchestrator.active_plan and agent_orchestrator.active_plan.steps:
+                                    task_memory.save_task(agent_orchestrator.active_plan)
+                                return resp
+
+                            # Check for conversational follow-up on recent task memory
+                            v_follow_up = handle_task_follow_up(user_prompt_text, task_memory)
+                            if v_follow_up is not None:
+                                repository.add_turn(conversation.id, user_prompt_text, v_follow_up)
+                                return v_follow_up
+
+                            if len(user_prompt_text) > settings.max_context_characters:
+                                raise ValueError(
+                                    f"Request exceeds context character budget ({len(user_prompt_text)} > {settings.max_context_characters})."
+                                )
+
+                            active_messages = repository.get_recent_messages(
+                                conversation.id,
+                                limit=settings.max_context_messages,
+                            )
+                            chat_messages = [
+                                {"role": msg.role, "content": msg.content}
+                                for msg in active_messages
+                                if msg.role in ("user", "assistant")
+                            ]
+                            chat_messages.append({"role": "user", "content": user_prompt_text})
+                            bounded_messages = chat_messages[-settings.max_context_messages:]
+                            while len(bounded_messages) > 1 and bounded_messages[0]["role"] == "assistant":
+                                bounded_messages = bounded_messages[1:]
+
+                            mem_context = ""
+                            try:
+                                active_memories = repository.retrieve_memories(limit=settings.max_memory_retrieval)
+                                mem_context = format_memory_context(active_memories)
+                            except Exception:
+                                pass
+
+                            eff_system = (
+                                f"{settings.system_prompt}\n\n{mem_context}"
+                                if mem_context
+                                else settings.system_prompt
+                            )
+
+                            total_chars = count_context_characters(eff_system, bounded_messages)
+                            if total_chars > settings.max_context_characters:
+                                raise ValueError("Assembled context exceeds character budget.")
+
+                            if callable(getattr(provider, "chat", None)):
+                                resp = provider.chat(bounded_messages, system=eff_system)
+                            else:
+                                fallback_prompt = format_generate_fallback_prompt(eff_system, user_prompt_text)
+                                resp = provider.generate(fallback_prompt)
+
+                            repository.add_turn(conversation.id, user_prompt_text, resp)
+                            return resp
+
+                        conversation_engine = _voice_conv_engine
+
+                    run_voice_mode(
+                        session_manager=session_manager,
+                        transcription_service=transcription_service,
+                        synthesis_service=synthesis_service,
+                        conversation_engine=conversation_engine,
+                        print_fn=print_fn,
+                        input_fn=input_fn,
+                    )
+                    continue
+                elif cmd_name == "/voices":
+                    if not settings.voice_tts_enabled:
+                        print_fn("[TTS is disabled in configuration. Set AMANE_VOICE_TTS_ENABLED=true to enable.]\n")
+                        continue
+                    from amane.voice.tts_speaker_manager import VoicevoxSpeakerManager
+                    from amane.voice.tts_runtime import VoicevoxRuntime
+                    from amane.voice.tts_model_manager import TTSModelManager
+
+                    tts_model_mgr = TTSModelManager(base_dir=settings.voice_tts_dir)
+                    tts_runtime = VoicevoxRuntime(model_manager=tts_model_mgr)
+                    tts_speaker_mgr = VoicevoxSpeakerManager()
+                    if tts_runtime.is_available():
+                        try:
+                            tts_runtime.initialize()
+                            metas = tts_runtime.get_metas()
+                            if metas:
+                                tts_speaker_mgr.register_from_runtime_metas(metas)
+                        except Exception:
+                            pass
+                    print_fn(tts_speaker_mgr.format_speakers_table() + "\n")
+                    continue
+                elif cmd_name == "/speak":
+                    if not settings.voice_tts_enabled:
+                        print_fn("[TTS is disabled in configuration. Set AMANE_VOICE_TTS_ENABLED=true to enable.]\n")
+                        continue
+                    text_to_speak = cmd_arg.strip() if cmd_arg else ""
+                    if not text_to_speak:
+                        print_fn("Usage: /speak <japanese text>\n")
+                        continue
+                    from amane.voice.audio_output import AudioOutput
+                    from amane.voice.synthesis_service import AudioSynthesisService
+                    from amane.voice.tts_model_manager import TTSModelManager
+                    from amane.voice.tts_runtime import VoicevoxRuntime
+                    from amane.voice.tts_speaker_manager import VoicevoxSpeakerManager
+
+                    tts_model_mgr = TTSModelManager(base_dir=settings.voice_tts_dir)
+                    if not tts_model_mgr.is_ready():
+                        print_fn(
+                            "[TTS Warning: VOICEVOX Core runtime or models not found. "
+                            f"Expected assets in {tts_model_mgr.base_dir}.]\n"
+                        )
+                        continue
+
+                    audio_out = AudioOutput(device=settings.voice_output_device)
+                    tts_runtime = VoicevoxRuntime(model_manager=tts_model_mgr)
+                    tts_speaker_mgr = VoicevoxSpeakerManager()
+                    synthesis_service = AudioSynthesisService(
+                        runtime=tts_runtime,
+                        speaker_manager=tts_speaker_mgr,
+                        audio_output=audio_out,
+                        default_speaker_id=settings.voice_tts_speaker_id,
+                        default_speed=settings.voice_tts_speed,
+                        default_volume=settings.voice_tts_volume,
+                    )
+                    print_fn(f"[Synthesizing: \"{text_to_speak}\"...]")
+                    result = synthesis_service.synthesize_and_play(
+                        text=text_to_speak,
+                        speaker_id=settings.voice_tts_speaker_id,
+                        speed=settings.voice_tts_speed,
+                        volume=settings.voice_tts_volume,
+                        blocking=True,
+                    )
+                    if result.success:
+                        print_fn(
+                            f"[{result.attribution}] "
+                            f"(Latency: {result.latency_seconds:.2f}s, Audio: {result.duration_seconds:.2f}s, 24kHz mono)\n"
+                        )
+                    else:
+                        print_fn(f"[TTS Error: {result.error_message}]\n")
+                    continue
+                elif cmd_name == "/search":
+                    if not cmd_arg:
+                        print_fn("Usage: /search <query>\n")
+                        continue
+                    active_search = search_provider
+                    if active_search is None:
+                        if not settings.tavily_api_key and not settings.endless_search_key:
+                            print_fn("[Error] Search API key is not configured. Set AMANE_TAVILY_API_KEY or AMANE_ENDLESS_SEARCH_KEY to enable search.\n")
+                            continue
+                        try:
+                            if settings.tavily_api_key:
+                                from amane.research.tavily import TavilySearchProvider
+                                active_search = TavilySearchProvider(api_key=settings.tavily_api_key)
+                            else:
+                                from amane.research.endless import EndlessSearchProvider
+                                active_search = EndlessSearchProvider(api_key=settings.endless_search_key)
+                        except Exception as exc:
+                            print_fn(f"[Search Error] {exc}\n")
+                            continue
+
+                    p_name = getattr(active_search, "provider_name", "Tavily")
+                    if "endless" in p_name.lower():
+                        print_fn("[Web Search] Query will be sent to external Endless Search API.\n")
+                    else:
+                        print_fn("[Web Search] Query will be sent to external Tavily Search API.\n")
+
+                    try:
+                        results = active_search.search(cmd_arg)
+                    except KeyboardInterrupt:
+                        print_fn("\n[Search cancelled by user]\n")
+                        continue
+                    except SearchAuthenticationError as exc:
+                        print_fn(f"\n[Search Authentication Error] {exc}\n")
+                        continue
+                    except SearchRateLimitError as exc:
+                        print_fn(f"\n[Search Rate Limit Error] {exc}\n")
+                        continue
+                    except SearchTimeoutError as exc:
+                        print_fn(f"\n[Search Timeout Error] {exc}\n")
+                        continue
+                    except SearchConnectionError as exc:
+                        print_fn(f"\n[Search Connection Error] {exc}\n")
+                        continue
+                    except SearchError as exc:
+                        print_fn(f"\n[Search Error] {exc}\n")
+                        continue
+                    except Exception as exc:
+                        print_fn(f"\n[Search Error] {exc}\n")
+                        continue
+
+                    if not results:
+                        print_fn("No search results found for query.\n")
+                        continue
+
+                    print_fn(f"Search results for '{cmd_arg}':")
+                    for idx, r in enumerate(results, start=1):
+                        print_fn(f"[{idx}] {r.title}")
+                        print_fn(f"URL: {r.url}")
+                        print_fn(f"Snippet: {r.description}\n")
+                    continue
+                elif cmd_name == "/research":
+                    if not cmd_arg:
+                        print_fn("Usage: /research <question>\n")
+                        continue
+                    active_search = search_provider
+                    if active_search is None:
+                        if not settings.tavily_api_key and not settings.endless_search_key:
+                            print_fn("[Error] Search API key is not configured. Set AMANE_TAVILY_API_KEY or AMANE_ENDLESS_SEARCH_KEY to enable web research.\n")
+                            continue
+                        try:
+                            if settings.tavily_api_key:
+                                from amane.research.tavily import TavilySearchProvider
+                                active_search = TavilySearchProvider(api_key=settings.tavily_api_key)
+                            else:
+                                from amane.research.endless import EndlessSearchProvider
+                                active_search = EndlessSearchProvider(api_key=settings.endless_search_key)
+                        except Exception as exc:
+                            print_fn(f"[Search Error] {exc}\n")
+                            continue
+
+                    p_name = getattr(active_search, "provider_name", "Tavily")
+                    if "endless" in p_name.lower():
+                        print_fn("[Web Research] Query will be sent to external Endless Search API; retrieved web snippets will be passed to the local Ollama model.\n")
+                    else:
+                        print_fn("[Web Research] Query will be sent to external Tavily Search API; retrieved web snippets will be passed to the local Ollama model.\n")
+
+                    try:
+                        results = active_search.search(cmd_arg)
+                    except KeyboardInterrupt:
+                        print_fn("\n[Research cancelled by user]\n")
+                        continue
+                    except SearchAuthenticationError as exc:
+                        print_fn(f"\n[Search Authentication Error] {exc}\n")
+                        continue
+                    except SearchRateLimitError as exc:
+                        print_fn(f"\n[Search Rate Limit Error] {exc}\n")
+                        continue
+                    except SearchTimeoutError as exc:
+                        print_fn(f"\n[Search Timeout Error] {exc}\n")
+                        continue
+                    except SearchConnectionError as exc:
+                        print_fn(f"\n[Search Connection Error] {exc}\n")
+                        continue
+                    except SearchError as exc:
+                        print_fn(f"\n[Search Error] {exc}\n")
+                        continue
+                    except Exception as exc:
+                        print_fn(f"\n[Search Error] {exc}\n")
+                        continue
+
+                    if not results:
+                        print_fn("No relevant web sources were found to answer this question.\n")
+                        continue
+
+                    from amane.research.engine import format_research_sources_prompt
+                    sources_context = format_research_sources_prompt(results)
+                    synth_prompt = (
+                        f"{sources_context}\n\n"
+                        f"User Question: {cmd_arg}\n\n"
+                        "Please answer the question using only the verified facts from the sources above. "
+                        "Cite supporting sources with [1], [2], etc."
+                    )
+                    indicator_factory = activity_indicator_cls or ActivityIndicator
+                    try:
+                        with indicator_factory(stream=output_stream):
+                            if callable(getattr(provider, "chat", None)):
+                                synth_response = provider.chat([{"role": "user", "content": synth_prompt}])
+                            else:
+                                synth_response = provider.generate(synth_prompt)
+                        print_fn(f"\nAmane: {sanitize_terminal_text(synth_response)}\n")
+                        print_fn("Sources:")
+                        for idx, r in enumerate(results, start=1):
+                            print_fn(f"[{idx}] {r.title}: {r.url}")
+                        print_fn("")
+                        continue
+                    except KeyboardInterrupt:
+                        print_fn("\n[Research cancelled by user]\n")
+                        continue
+                    except ProviderError as exc:
+                        print_fn(f"\n[Model Error] {sanitize_terminal_text(str(exc))}\n")
+                        continue
                 else:
                     print_fn(f"[Unknown command '{prompt}'. Type /help for available commands.]\n")
                     continue
+
+            # Check intent with AgentOrchestrator for actionable tasks (M6 / M7.1)
+            t_intent = agent_orchestrator.planner.classify_intent(prompt)
+            if t_intent in (TaskIntent.LOCAL_INSPECTION, TaskIntent.FILE_OPERATION, TaskIntent.MULTI_STEP_TASK):
+                indicator_factory = activity_indicator_cls or ActivityIndicator
+                try:
+                    with indicator_factory(stream=output_stream):
+                        resp = agent_orchestrator.process_request(prompt)
+                    print_fn(f"\nAmane: {sanitize_terminal_text(resp)}\n")
+                    repository.add_turn(conversation.id, prompt, resp)
+                    if task_memory and agent_orchestrator.active_plan and agent_orchestrator.active_plan.steps:
+                        task_memory.save_task(agent_orchestrator.active_plan)
+                    if not conversation.title:
+                        fresh_conv = repository.get_conversation(conversation.id)
+                        if fresh_conv is not None:
+                            conversation = fresh_conv
+                    continue
+                except KeyboardInterrupt:
+                    if agent_orchestrator.active_plan and agent_orchestrator.active_plan.steps:
+                        agent_orchestrator.active_plan.status = TaskStatus.CANCELLED
+                        if task_memory:
+                            task_memory.save_task(agent_orchestrator.active_plan)
+                    print_fn("\n[Task cancelled by user]\n")
+                    continue
+                except Exception as exc:
+                    print_fn(f"\n[Agent Error] {sanitize_terminal_text(str(exc))}\n")
+                    continue
+
+            # Check for conversational follow-up on recent task memory (Milestone 7.2 / Amane v1.0)
+            follow_up_resp = handle_task_follow_up(prompt, task_memory)
+            if follow_up_resp is not None:
+                print_fn(f"\nAmane: {sanitize_terminal_text(follow_up_resp)}\n")
+                repository.add_turn(conversation.id, prompt, follow_up_resp)
+                if not conversation.title:
+                    fresh_conv = repository.get_conversation(conversation.id)
+                    if fresh_conv is not None:
+                        conversation = fresh_conv
+                continue
 
             # Early safety check: reject prompt if the user message alone exceeds the character budget
             if len(prompt) > settings.max_context_characters:
@@ -857,6 +1541,10 @@ def run_repl(
             try:
                 active_memories = repository.retrieve_memories(limit=settings.max_memory_retrieval)
                 memory_context = format_memory_context(active_memories)
+                if task_memory:
+                    task_context = task_memory.retrieve_context_summary(max_tasks=2)
+                    if task_context:
+                        memory_context = f"{memory_context}\n\n{task_context}" if memory_context else task_context
             except StorageError as exc:
                 print_fn(f"\n[Warning] Unable to retrieve memories: {sanitize_terminal_text(str(exc))}\n")
 
@@ -902,6 +1590,11 @@ def run_repl(
                 print_fn(f"\n[Storage Error] {sanitize_terminal_text(str(exc))}\n")
     finally:
         try:
+            if monitoring_service is not None:
+                try:
+                    monitoring_service.stop()
+                except Exception:
+                    pass
             if (
                 session_active
                 and settings.unload_on_exit
@@ -914,6 +1607,11 @@ def run_repl(
                     pass
             provider.close()
         finally:
+            if search_provider and hasattr(search_provider, "close") and callable(getattr(search_provider, "close")):
+                try:
+                    search_provider.close()
+                except Exception:
+                    pass
             repository.close()
 
     return 0
@@ -985,6 +1683,18 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         help="Override the maximum memories retrieved per request (default: 5).",
     )
+    parser.add_argument(
+        "--voice",
+        action="store_true",
+        help="Start Amane directly in interactive modal voice mode.",
+    )
+    parser.add_argument(
+        "--download-stt-model",
+        metavar="MODEL_NAME",
+        nargs="?",
+        const="ggml-large-v3-turbo-q5_0",
+        help="Download a whisper.cpp STT model to the local application data directory.",
+    )
 
     args = parser.parse_args(argv)
 
@@ -1005,6 +1715,202 @@ def main(argv: list[str] | None = None) -> int:
         except ConfigurationError as exc:
             print(f"[Configuration Error] {sanitize_terminal_text(str(exc))}", file=sys.stderr)
             return 1
+
+    if args.download_stt_model is not None:
+        from amane.voice.stt_model_manager import STTModelManager, STTModelError, ModelDownloadError
+        resolved_settings = settings or Settings.from_env()
+        model_name = args.download_stt_model
+        mgr = STTModelManager(models_dir=resolved_settings.voice_stt_model_dir)
+        print(f"Downloading whisper.cpp model '{model_name}'...")
+        try:
+            def _prog(curr: int, total: int) -> None:
+                pct = (curr / total) * 100 if total > 0 else 0
+                curr_mb = curr / (1024 * 1024)
+                total_mb = total / (1024 * 1024)
+                print(f"\rProgress: {pct:.1f}% ({curr_mb:.1f}/{total_mb:.1f} MB)", end="", flush=True)
+
+            path = mgr.download_model(model_name, progress_fn=_prog)
+            print(f"\n[Success] Model installed to: {path}")
+            return 0
+        except (STTModelError, ModelDownloadError) as exc:
+            print(f"\n[Download Error] {exc}", file=sys.stderr)
+            return 1
+
+    if args.voice:
+        resolved_settings = settings or Settings.from_env()
+        if not resolved_settings.voice_enabled:
+            print("[Voice mode is disabled in configuration. Set AMANE_VOICE_ENABLED=true to enable.]", file=sys.stderr)
+            return 1
+        from amane.voice.audio_input import AudioInput
+        from amane.voice.audio_output import AudioOutput
+        from amane.voice.stt_model_manager import STTModelManager
+        from amane.voice.stt_runtime import WhisperCppRuntime
+        from amane.voice.transcription_service import AudioTranscriptionService
+
+        audio_in = AudioInput(
+            sample_rate=resolved_settings.voice_sample_rate,
+            channels=resolved_settings.voice_channels,
+            device=resolved_settings.voice_input_device,
+            max_duration_seconds=resolved_settings.voice_max_recording_seconds,
+        )
+        audio_out = AudioOutput(
+            device=resolved_settings.voice_output_device,
+        )
+        session_mgr = VoiceSessionManager(
+            audio_input=audio_in,
+            audio_output=audio_out,
+            min_recording_seconds=resolved_settings.voice_min_recording_seconds,
+            sample_rate=resolved_settings.voice_sample_rate,
+        )
+        transcription_service = None
+        if resolved_settings.voice_stt_enabled:
+            model_mgr = STTModelManager(models_dir=resolved_settings.voice_stt_model_dir)
+            runtime = WhisperCppRuntime()
+            transcription_service = AudioTranscriptionService(
+                runtime=runtime,
+                model_manager=model_mgr,
+                model_name=resolved_settings.voice_stt_model,
+                language=resolved_settings.voice_stt_language,
+                cpu_threads=resolved_settings.voice_stt_cpu_threads,
+                timeout_seconds=resolved_settings.voice_stt_timeout_seconds,
+            )
+
+        synthesis_service = None
+        if resolved_settings.voice_tts_enabled:
+            from amane.voice.tts_model_manager import TTSModelManager
+            from amane.voice.tts_runtime import VoicevoxRuntime
+            from amane.voice.tts_speaker_manager import VoicevoxSpeakerManager
+            from amane.voice.synthesis_service import AudioSynthesisService
+
+            tts_model_mgr = TTSModelManager(base_dir=resolved_settings.voice_tts_dir)
+            tts_runtime = VoicevoxRuntime(model_manager=tts_model_mgr)
+            tts_speaker_mgr = VoicevoxSpeakerManager()
+            synthesis_service = AudioSynthesisService(
+                runtime=tts_runtime,
+                speaker_manager=tts_speaker_mgr,
+                audio_output=audio_out,
+                default_speaker_id=resolved_settings.voice_tts_speaker_id,
+                default_speed=resolved_settings.voice_tts_speed,
+                default_volume=resolved_settings.voice_tts_volume,
+            )
+
+        conn = None
+        repository = None
+        try:
+            conversation_engine = None
+            if resolved_settings.voice_conversation_enabled:
+                from amane.agent import (
+                    AgentOrchestrator,
+                    TaskIntent,
+                    TaskMemoryManager,
+                    handle_task_follow_up,
+                )
+                from amane.agent.permissions import PermissionManager
+                from amane.agent.tools import create_default_tool_registry
+
+
+                conn = connect_db()
+                repository = ConversationRepository(conn, own_connection=True)
+                conversation = repository.create_conversation()
+                task_memory = TaskMemoryManager(conn, conversation_repo=repository)
+                try:
+                    task_memory.recover_interrupted_tasks()
+                except Exception:
+                    pass
+
+                provider = OllamaProvider(
+                    base_url=resolved_settings.ollama_base_url,
+                    model=resolved_settings.model_name,
+                    timeout=resolved_settings.request_timeout_seconds,
+                    system_prompt=resolved_settings.system_prompt,
+                )
+
+                def _agent_confirm(p: str, ctx: Any) -> bool:
+                    try:
+                        ans = input(f"\n{p} ")
+                        return ans.strip().lower() in ("yes", "y")
+                    except Exception:
+                        return False
+
+                agent_orchestrator = AgentOrchestrator(
+                    provider=provider,
+                    tool_registry=create_default_tool_registry(),
+                    permission_manager=PermissionManager(confirmation_callback=_agent_confirm),
+                    progress_callback=lambda step, msg: print(f"[Task Progress] {msg}"),
+                    system_prompt=resolved_settings.system_prompt,
+                )
+
+                def _standalone_voice_conv(user_prompt_text: str) -> str:
+                    v_intent = agent_orchestrator.planner.classify_intent(user_prompt_text)
+                    if v_intent in (TaskIntent.LOCAL_INSPECTION, TaskIntent.FILE_OPERATION, TaskIntent.MULTI_STEP_TASK):
+                        resp = agent_orchestrator.process_request(user_prompt_text)
+                        repository.add_turn(conversation.id, user_prompt_text, resp)
+                        if task_memory and agent_orchestrator.active_plan and agent_orchestrator.active_plan.steps:
+                            task_memory.save_task(agent_orchestrator.active_plan)
+                        return resp
+
+                    v_follow_up = handle_task_follow_up(user_prompt_text, task_memory)
+                    if v_follow_up is not None:
+                        repository.add_turn(conversation.id, user_prompt_text, v_follow_up)
+                        return v_follow_up
+
+                    if len(user_prompt_text) > resolved_settings.max_context_characters:
+                        raise ValueError(
+                            f"Request exceeds context character budget ({len(user_prompt_text)} > {resolved_settings.max_context_characters})."
+                        )
+
+                    active_messages = repository.get_recent_messages(
+                        conversation.id,
+                        limit=resolved_settings.max_context_messages,
+                    )
+                    chat_messages = [
+                        {"role": msg.role, "content": msg.content}
+                        for msg in active_messages
+                        if msg.role in ("user", "assistant")
+                    ]
+                    chat_messages.append({"role": "user", "content": user_prompt_text})
+                    bounded_messages = chat_messages[-resolved_settings.max_context_messages:]
+                    while len(bounded_messages) > 1 and bounded_messages[0]["role"] == "assistant":
+                        bounded_messages = bounded_messages[1:]
+
+                    mem_context = ""
+                    try:
+                        active_memories = repository.retrieve_memories(limit=resolved_settings.max_memory_retrieval)
+                        mem_context = format_memory_context(active_memories)
+                    except Exception:
+                        pass
+
+                    eff_system = (
+                        f"{resolved_settings.system_prompt}\n\n{mem_context}"
+                        if mem_context
+                        else resolved_settings.system_prompt
+                    )
+
+                    total_chars = count_context_characters(eff_system, bounded_messages)
+                    if total_chars > resolved_settings.max_context_characters:
+                        raise ValueError("Assembled context exceeds character budget.")
+
+                    if callable(getattr(provider, "chat", None)):
+                        resp = provider.chat(bounded_messages, system=eff_system)
+                    else:
+                        fallback_prompt = format_generate_fallback_prompt(eff_system, user_prompt_text)
+                        resp = provider.generate(fallback_prompt)
+
+                    repository.add_turn(conversation.id, user_prompt_text, resp)
+                    return resp
+
+                conversation_engine = _standalone_voice_conv
+
+            run_voice_mode(
+                session_manager=session_mgr,
+                transcription_service=transcription_service,
+                synthesis_service=synthesis_service,
+                conversation_engine=conversation_engine,
+            )
+            return 0
+        finally:
+            if repository is not None:
+                repository.close()
 
     if args.status:
         return check_status_cmd(settings=settings)

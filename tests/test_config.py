@@ -3,11 +3,15 @@
 import pytest
 
 from amane.config import (
+    DEFAULT_ENDLESS_SEARCH_KEY,
+    DEFAULT_TAVILY_API_KEY,
     DEFAULT_MAX_CONTEXT_CHARACTERS,
     DEFAULT_MAX_CONTEXT_MESSAGES,
     DEFAULT_MAX_MEMORY_RETRIEVAL,
+    DEFAULT_MAX_SEARCH_RESULTS,
     DEFAULT_MODEL_NAME,
     DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_SEARCH_TIMEOUT_SECONDS,
     DEFAULT_TIMEOUT_SECONDS,
     DEFAULT_UNLOAD_ON_EXIT,
     ConfigurationError,
@@ -31,6 +35,14 @@ def test_default_settings() -> None:
     assert settings.max_context_characters == 16000
     assert settings.unload_on_exit == DEFAULT_UNLOAD_ON_EXIT
     assert settings.unload_on_exit is False
+    assert settings.endless_search_key == DEFAULT_ENDLESS_SEARCH_KEY
+    assert settings.endless_search_key is None
+    assert settings.tavily_api_key == DEFAULT_TAVILY_API_KEY
+    assert settings.tavily_api_key is None
+    assert settings.search_timeout_seconds == DEFAULT_SEARCH_TIMEOUT_SECONDS
+    assert settings.search_timeout_seconds == 10.0
+    assert settings.max_search_results == DEFAULT_MAX_SEARCH_RESULTS
+    assert settings.max_search_results == 5
 
 
 def test_explicit_valid_overrides() -> None:
@@ -295,3 +307,266 @@ def test_invalid_env_unload_on_exit(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("AMANE_UNLOAD_ON_EXIT", invalid)
         with pytest.raises(ConfigurationError, match="Invalid AMANE_UNLOAD_ON_EXIT"):
             Settings.from_env()
+
+
+def test_search_settings_explicit_overrides() -> None:
+    """Verify explicit parameters override search settings defaults."""
+    settings = Settings(
+        endless_search_key="test-api-key-12345",
+        search_timeout_seconds=5.5,
+        max_search_results=10,
+    )
+    assert settings.endless_search_key == "test-api-key-12345"
+    assert settings.search_timeout_seconds == 5.5
+    assert settings.max_search_results == 10
+
+
+def test_search_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify search settings can be configured via environment variables."""
+    monkeypatch.setenv("AMANE_ENDLESS_SEARCH_KEY", "env-endless-key-67890")
+    monkeypatch.setenv("AMANE_SEARCH_TIMEOUT", "15.0")
+    monkeypatch.setenv("AMANE_MAX_SEARCH_RESULTS", "8")
+
+    settings = Settings.from_env()
+    assert settings.endless_search_key == "env-endless-key-67890"
+    assert settings.search_timeout_seconds == 15.0
+    assert settings.max_search_results == 8
+
+
+def test_search_settings_blank_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify missing, empty, or whitespace API keys normalize to None without error."""
+    # When env var is unset
+    monkeypatch.delenv("AMANE_ENDLESS_SEARCH_KEY", raising=False)
+    assert Settings.from_env().endless_search_key is None
+
+    # When env var is empty string
+    monkeypatch.setenv("AMANE_ENDLESS_SEARCH_KEY", "")
+    assert Settings.from_env().endless_search_key is None
+
+    # When env var is whitespace-only
+    monkeypatch.setenv("AMANE_ENDLESS_SEARCH_KEY", "   \t  ")
+    assert Settings.from_env().endless_search_key is None
+
+    # When explicit constructor is empty string
+    assert Settings(endless_search_key="").endless_search_key is None
+
+    # When explicit constructor is whitespace-only
+    assert Settings(endless_search_key="   ").endless_search_key is None
+
+    # When explicit from_env argument is whitespace-only
+    assert Settings.from_env(endless_search_key="   ").endless_search_key is None
+
+
+def test_search_settings_invalid_endless_search_key_type() -> None:
+    """Verify non-string endless_search_key raises ConfigurationError."""
+    for invalid in (12345, True, False, ["key"], {"key": "val"}):  # type: ignore[arg-type]
+        with pytest.raises(ConfigurationError, match="Endless Search API key must be a string or None"):
+            Settings(endless_search_key=invalid)  # type: ignore[arg-type]
+
+
+def test_search_settings_invalid_timeout() -> None:
+    """Verify non-positive, zero, NaN, or infinite search timeout raises ConfigurationError."""
+    for invalid in (0, -1, -10.5, float("nan"), float("inf"), float("-inf"), "invalid_str", None, []):  # type: ignore[arg-type]
+        with pytest.raises(ConfigurationError, match="Search request timeout must be a positive number"):
+            Settings(search_timeout_seconds=invalid)  # type: ignore[arg-type]
+
+
+def test_search_settings_invalid_env_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify invalid AMANE_SEARCH_TIMEOUT environment variable raises ConfigurationError."""
+    for invalid in ("0", "-5.0", "not-a-number", "nan", "inf"):
+        monkeypatch.setenv("AMANE_SEARCH_TIMEOUT", invalid)
+        with pytest.raises(ConfigurationError, match="Invalid AMANE_SEARCH_TIMEOUT"):
+            Settings.from_env()
+
+
+def test_search_settings_invalid_max_search_results() -> None:
+    """Verify non-positive, bool, float, or invalid max_search_results raises ConfigurationError."""
+    for invalid in (0, -1, -5, True, False, 5.5, "5", None, []):  # type: ignore[arg-type]
+        with pytest.raises(ConfigurationError, match="Max search results must be a positive integer"):
+            Settings(max_search_results=invalid)  # type: ignore[arg-type]
+
+
+def test_search_settings_invalid_env_max_search_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify invalid AMANE_MAX_SEARCH_RESULTS environment variable raises ConfigurationError."""
+    for invalid in ("0", "-5", "not-a-number", "5.5"):
+        monkeypatch.setenv("AMANE_MAX_SEARCH_RESULTS", invalid)
+        with pytest.raises(ConfigurationError, match="Invalid AMANE_MAX_SEARCH_RESULTS"):
+            Settings.from_env()
+
+
+def test_endless_search_key_redacted_from_repr_and_str() -> None:
+    """Verify that sensitive endless_search_key is never exposed in repr or str output."""
+    secret = "super-secret-endless-token-999"
+    settings = Settings(endless_search_key=secret)
+
+    repr_output = repr(settings)
+    str_output = str(settings)
+
+    assert secret not in repr_output
+    assert secret not in str_output
+    assert "endless_search_key" not in repr_output
+    assert "endless_search_key" not in str_output
+
+
+def test_search_settings_precedence_explicit_over_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify explicit parameters override search environment variables."""
+    monkeypatch.setenv("AMANE_ENDLESS_SEARCH_KEY", "env-key")
+    monkeypatch.setenv("AMANE_SEARCH_TIMEOUT", "20.0")
+    monkeypatch.setenv("AMANE_MAX_SEARCH_RESULTS", "10")
+
+    settings = Settings.from_env(
+        endless_search_key="explicit-key",
+        search_timeout_seconds=5.0,
+        max_search_results=3,
+    )
+    assert settings.endless_search_key == "explicit-key"
+    assert settings.search_timeout_seconds == 5.0
+    assert settings.max_search_results == 3
+
+
+
+def test_search_settings_tavily_explicit_overrides() -> None:
+    """Verify explicit parameters override tavily search settings defaults."""
+    settings = Settings(
+        tavily_api_key="tvly-explicit-key-12345",
+        search_timeout_seconds=5.5,
+        max_search_results=10,
+    )
+    assert settings.tavily_api_key == "tvly-explicit-key-12345"
+    assert settings.search_timeout_seconds == 5.5
+    assert settings.max_search_results == 10
+
+
+def test_search_settings_tavily_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify tavily search key can be configured via AMANE_TAVILY_API_KEY environment variable."""
+    monkeypatch.setenv("AMANE_TAVILY_API_KEY", "env-tavily-key-67890")
+    settings = Settings.from_env()
+    assert settings.tavily_api_key == "env-tavily-key-67890"
+
+
+def test_search_settings_tavily_blank_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify missing, empty, or whitespace tavily API keys normalize to None without error."""
+    monkeypatch.delenv("AMANE_TAVILY_API_KEY", raising=False)
+    assert Settings.from_env().tavily_api_key is None
+
+    monkeypatch.setenv("AMANE_TAVILY_API_KEY", "")
+    assert Settings.from_env().tavily_api_key is None
+
+    monkeypatch.setenv("AMANE_TAVILY_API_KEY", "   \t  ")
+    assert Settings.from_env().tavily_api_key is None
+
+    assert Settings(tavily_api_key="").tavily_api_key is None
+    assert Settings(tavily_api_key="   ").tavily_api_key is None
+    assert Settings.from_env(tavily_api_key="   ").tavily_api_key is None
+
+
+def test_search_settings_invalid_tavily_api_key_type() -> None:
+    """Verify non-string tavily_api_key raises ConfigurationError."""
+    for invalid in (12345, True, False, ["key"], {"key": "val"}):  # type: ignore[arg-type]
+        with pytest.raises(ConfigurationError, match="Tavily API key must be a string or None"):
+            Settings(tavily_api_key=invalid)  # type: ignore[arg-type]
+
+
+def test_tavily_api_key_redacted_from_repr_and_str() -> None:
+    """Verify that sensitive tavily_api_key is never exposed in repr or str output."""
+    secret = "super-secret-tavily-token-999"
+    settings = Settings(tavily_api_key=secret)
+
+    repr_output = repr(settings)
+    str_output = str(settings)
+
+    assert secret not in repr_output
+    assert secret not in str_output
+    assert "tavily_api_key" not in repr_output
+    assert "tavily_api_key" not in str_output
+
+
+def test_search_settings_tavily_precedence_explicit_over_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify explicit tavily_api_key parameter overrides environment variable."""
+    monkeypatch.setenv("AMANE_TAVILY_API_KEY", "env-tavily-key")
+    settings = Settings.from_env(tavily_api_key="explicit-tavily-key")
+    assert settings.tavily_api_key == "explicit-tavily-key"
+
+
+def test_voice_monitoring_defaults() -> None:
+    """Verify voice monitoring default settings (opt-in, chunk size 512)."""
+    settings = Settings()
+    assert settings.voice_monitoring_enabled is False
+    assert settings.voice_monitoring_chunk_size == 512
+
+
+def test_voice_monitoring_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify voice monitoring settings resolve from environment variables."""
+    monkeypatch.setenv("AMANE_VOICE_MONITORING_ENABLED", "true")
+    monkeypatch.setenv("AMANE_VOICE_MONITORING_CHUNK_SIZE", "256")
+    settings = Settings.from_env()
+    assert settings.voice_monitoring_enabled is True
+    assert settings.voice_monitoring_chunk_size == 256
+
+
+def test_voice_monitoring_explicit_precedence(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify explicit voice monitoring arguments override environment variables."""
+    monkeypatch.setenv("AMANE_VOICE_MONITORING_ENABLED", "true")
+    monkeypatch.setenv("AMANE_VOICE_MONITORING_CHUNK_SIZE", "256")
+    settings = Settings.from_env(
+        voice_monitoring_enabled=False,
+        voice_monitoring_chunk_size=1024,
+    )
+    assert settings.voice_monitoring_enabled is False
+    assert settings.voice_monitoring_chunk_size == 1024
+
+
+def test_voice_monitoring_invalid_values() -> None:
+    """Verify validation errors for invalid monitoring settings."""
+    with pytest.raises(ConfigurationError, match="Voice monitoring enabled must be a boolean"):
+        Settings(voice_monitoring_enabled="invalid")  # type: ignore[arg-type]
+
+    with pytest.raises(ConfigurationError, match="Voice monitoring chunk size must be a positive integer"):
+        Settings(voice_monitoring_chunk_size=0)
+
+    with pytest.raises(ConfigurationError, match="Voice monitoring chunk size must be a positive integer"):
+        Settings(voice_monitoring_chunk_size=-100)
+
+    with pytest.raises(ConfigurationError, match="Voice monitoring chunk size must be a positive integer"):
+        Settings(voice_monitoring_chunk_size=True)  # type: ignore[arg-type]
+
+
+def test_japanese_wake_word_settings_defaults() -> None:
+    """Verify Japanese wake-word settings defaults."""
+    s = Settings()
+    assert s.voice_japanese_wake_word_enabled is False
+    assert s.voice_wake_word_engine == "sherpa"
+
+
+def test_japanese_wake_word_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify Japanese wake-word settings from environment variables."""
+    monkeypatch.setenv("AMANE_VOICE_JAPANESE_WAKE_WORD_ENABLED", "true")
+    monkeypatch.setenv("AMANE_VOICE_WAKE_WORD_ENGINE", "reazonspeech")
+
+    s = Settings.from_env()
+    assert s.voice_japanese_wake_word_enabled is True
+    assert s.voice_wake_word_engine == "reazonspeech"
+
+    monkeypatch.setenv("AMANE_VOICE_JAPANESE_WAKE_WORD_ENABLED", "0")
+    monkeypatch.setenv("AMANE_VOICE_WAKE_WORD_ENGINE", "sherpa")
+    s2 = Settings.from_env()
+    assert s2.voice_japanese_wake_word_enabled is False
+    assert s2.voice_wake_word_engine == "sherpa"
+
+
+def test_japanese_wake_word_settings_invalid_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify validation errors for invalid Japanese wake-word settings."""
+    with pytest.raises(ConfigurationError, match="Voice Japanese wake word enabled must be a boolean"):
+        Settings(voice_japanese_wake_word_enabled="yes")  # type: ignore[arg-type]
+
+    with pytest.raises(ConfigurationError, match="Voice wake word engine must be 'sherpa' or 'reazonspeech'"):
+        Settings(voice_wake_word_engine="invalid_engine")
+
+    monkeypatch.setenv("AMANE_VOICE_JAPANESE_WAKE_WORD_ENABLED", "not_a_bool")
+    with pytest.raises(ConfigurationError, match="Invalid AMANE_VOICE_JAPANESE_WAKE_WORD_ENABLED"):
+        Settings.from_env()
+
+    monkeypatch.setenv("AMANE_VOICE_JAPANESE_WAKE_WORD_ENABLED", "false")
+    monkeypatch.setenv("AMANE_VOICE_WAKE_WORD_ENGINE", "whisper")
+    with pytest.raises(ConfigurationError, match="Invalid AMANE_VOICE_WAKE_WORD_ENGINE"):
+        Settings.from_env()

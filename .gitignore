@@ -5,21 +5,57 @@
 __pycache__/
 *.py[cod]
 *$py.class
+*.exe
+*.dll
+*.so
+*.dylib
 
 # Testing and coverage
 .pytest_cache/
 .coverage
 htmlcov/
 
-# Local databases and storage
+# Local databases, storage, and runtime data
 *.db
 *.sqlite
 *.sqlite3
+data/
+cache/
+tmp/
 
-# Environment and secrets
+# Model weights and assets
+models/
+*.onnx
+*.bin
+*.vvm
+*.pt
+*.safetensors
+
+# Audio recordings and buffers
+recordings/
+audio/
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.pcm
+
+# Personal CVs, tailored resumes, and draft exports
+master_cv_*.txt
+*tailored*.txt
+*draft*.txt
+*.pdf
+*.docx
+
+# Environment, secrets, and credentials
 .env
 .env.*
 !.env.example
+*.key
+*.pem
+*.crt
+*.pfx
+*.p12
 
 # Logs
 *.log

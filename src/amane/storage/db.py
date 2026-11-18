@@ -58,12 +58,17 @@ def get_default_db_path() -> Path:
 def init_db(conn: sqlite3.Connection) -> None:
     """Initialize database tables and indexes idempotently."""
     conn.executescript(SCHEMA_SQL)
+    from amane.storage.career_schema import init_career_schema
+    init_career_schema(conn)
+    from amane.agent.memory import AGENT_SCHEMA_SQL
+    conn.executescript(AGENT_SCHEMA_SQL)
 
 
 def connect_db(
     db_path: Path | str | None = None,
     init_schema: bool = True,
     timeout: float = 5.0,
+    check_same_thread: bool = True,
 ) -> sqlite3.Connection:
     """Create and return a configured SQLite connection.
 
@@ -88,7 +93,7 @@ def connect_db(
         conn_target = str(target_path)
 
     busy_timeout_ms = int(timeout * 1000)
-    conn = sqlite3.connect(conn_target, timeout=timeout)
+    conn = sqlite3.connect(conn_target, timeout=timeout, check_same_thread=check_same_thread)
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")

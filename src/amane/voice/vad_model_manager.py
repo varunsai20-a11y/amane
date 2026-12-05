@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+from amane.paths import data_dir
 from typing import Any, Callable
 import httpx
 
@@ -53,11 +54,7 @@ def get_default_models_dir() -> Path:
     if env_dir is not None and env_dir.strip():
         return Path(env_dir.strip())
 
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data is not None and local_app_data.strip():
-        return Path(local_app_data) / "Amane" / "models"
-
-    return Path.home() / ".local" / "share" / "amane" / "models"
+    return data_dir(windows_default=".local/share/amane") / "models"
 
 
 class VADModelManager:

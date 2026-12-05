@@ -166,6 +166,17 @@ class WindowsDPAPIEncryptionService:
                 self._kernel32.LocalFree(blob_out.pbData)
 
 
+def default_encryption_service() -> EncryptionService:
+    """Use the operating system's credential protection for persisted data."""
+    if sys.platform == "win32":
+        return WindowsDPAPIEncryptionService()
+    if sys.platform == "linux":
+        from amane.vault.linux_encryption import SecretServiceEncryption
+
+        return SecretServiceEncryption()
+    raise EncryptionUnavailableError(f"Amane vault encryption is unavailable on {sys.platform}.")
+
+
 class MockEncryptionService:
     """Portable deterministic encryption service for offline unit tests.
 

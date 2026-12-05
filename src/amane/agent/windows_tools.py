@@ -140,7 +140,7 @@ class ProcessListTool(BaseTool):
     """Inspect active Windows processes."""
 
     name = "process_list"
-    description = "Lists active processes on Windows with process IDs, names, and memory status."
+    description = "Lists active host processes with process IDs, names, and memory status."
     category = ToolCategory.CATEGORY_A_READ_ONLY
     parameters_schema = {
         "type": "object",
@@ -156,8 +156,22 @@ class ProcessListTool(BaseTool):
         max_count = arguments.get("max_count", 50)
         processes: list[dict[str, Any]] = []
 
+        if sys.platform == "linux":
+            import psutil
+
+            for process in psutil.process_iter(["pid", "name", "memory_info"]):
+                info = process.info
+                name = info["name"] or ""
+                if name_filter not in name.lower():
+                    continue
+                memory = info["memory_info"]
+                processes.append({"pid": info["pid"], "name": name,
+                                  "memory": f"{memory.rss // 1024:,} K" if memory else "Unavailable"})
+                if len(processes) >= max_count:
+                    break
+            return processes
         if sys.platform != "win32":
-            return [{"pid": 1, "name": "system", "memory": "0 K"}]
+            raise ToolError("Process inspection is unavailable on this platform.")
 
         try:
             # Query tasklist using Windows tasklist.exe without spawning interactive shell
@@ -189,7 +203,7 @@ class AppDiscoveryTool(BaseTool):
     """Discover installed applications on Windows."""
 
     name = "app_discovery"
-    description = "Discovers installed Windows applications from Start Menu and ProgramData shortcuts."
+    description = "Discovers applications installed on the host desktop."
     category = ToolCategory.CATEGORY_A_READ_ONLY
     parameters_schema = {
         "type": "object",
@@ -214,6 +228,11 @@ class AppDiscoveryTool(BaseTool):
             arguments["filter_query"] = sanitized_filter
         elif "filter_query" in arguments:
             arguments["filter_query"] = None
+
+        if sys.platform == "linux":
+            from amane.agent.linux_apps import desktop_entries
+
+            return desktop_entries(filter_q)
 
         apps: list[dict[str, Any]] = []
 
@@ -280,6 +299,18 @@ class LaunchApplicationTool(BaseTool):
 
     def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
         app_name = arguments["app_name"].strip().lower()
+        if sys.platform == "linux":
+            from amane.agent.linux_apps import APP_COMMANDS
+
+            app = APP_COMMANDS.get(app_name)
+            if not app or arguments.get("arguments"):
+                raise ToolValidationError("Use an approved app name without command-line arguments.")
+            executable = shutil.which(app, path="/usr/bin:/bin")
+            if executable is None:
+                raise ToolError(f"The approved application '{app}' is unavailable.")
+            proc = subprocess.Popen([executable], start_new_session=True, close_fds=True)
+            return {"status": "SUCCESS", "app": app, "pid": proc.pid}
+
         if app_name not in self.APPROVED_APPS:
             raise ToolValidationError(
                 f"Application '{app_name}' is not in the approved application whitelist: {sorted(self.APPROVED_APPS)}"
@@ -323,7 +354,7 @@ class GetSystemTimeTool(BaseTool):
     """Retrieve current Windows host system time, date, day of week, and timezone."""
 
     name = "get_system_time"
-    description = "Retrieves current host date, time, day of the week, timezone, and UTC offset from the Windows system clock."
+    description = "Retrieves current host date, time, day of the week, timezone, and UTC offset from the system clock."
     category = ToolCategory.CATEGORY_A_READ_ONLY
     parameters_schema = {
         "type": "object",
@@ -380,15 +411,19 @@ class GetBatteryStatusTool(BaseTool):
 
     def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
         if sys.platform != "win32":
+            import psutil
+
+            battery = psutil.sensors_battery()
+            if battery is None:
+                return {"has_battery": False, "status_summary": "No battery detected."}
+            percent = round(battery.percent)
+            plugged = battery.power_plugged
+            remaining = battery.secsleft if battery.secsleft >= 0 else None
             return {
-                "has_battery": False,
-                "ac_connected": True,
-                "charging": False,
-                "battery_percent": None,
-                "percent": None,
-                "power_plugged": True,
-                "remaining_minutes": None,
-                "status_summary": "Non-Windows system; assuming AC power.",
+                "has_battery": True, "ac_connected": plugged, "power_plugged": plugged,
+                "charging": bool(plugged) and percent < 100, "battery_percent": percent,
+                "percent": percent, "remaining_minutes": remaining // 60 if remaining is not None else None,
+                "secs_left": remaining, "status_summary": f"Battery {percent}%",
             }
 
         sps = _SYSTEM_POWER_STATUS()
@@ -618,6 +653,16 @@ class GetNetworkStatusTool(BaseTool):
                             })
             except Exception:
                 pass
+
+        if sys.platform == "linux":
+            import psutil
+
+            adapters = [
+                {"name": name, "state": "Connected" if status.isup else "Disconnected",
+                 "is_connected": status.isup}
+                for name, status in psutil.net_if_stats().items()
+                if name != "lo"
+            ]
 
         try:
             addr_infos = socket.getaddrinfo(hostname, None, socket.AF_INET)

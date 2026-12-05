@@ -1,7 +1,7 @@
 [project]
 name = "amane"
 version = "0.1.0"
-description = "Windows-first, local-first personal AI assistant"
+description = "Local-first personal AI assistant for Windows and Linux"
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [
@@ -11,7 +11,10 @@ dependencies = []
 
 [tool.pixi.workspace]
 channels = ["conda-forge"]
-platforms = ["win-64"]
+platforms = ["win-64", "linux-64"]
+
+[tool.pixi.system-requirements]
+libc = { family = "glibc", version = "2.39" }
 
 [tool.pixi.dependencies]
 python = "3.11.*"
@@ -20,16 +23,35 @@ pypdf = ">=7.0.0,<8"
 python-docx = ">=1.2.0,<2"
 reportlab = ">=5.1.0,<6"
 playwright-python = ">=1.65.0,<2"
+psutil = ">=7.2,<8"
+
+[tool.pixi.target.linux-64.dependencies]
+cryptography = ">=45"
+secretstorage = ">=3.3"
+
+[tool.pixi.feature.voice.dependencies]
 python-sounddevice = ">=0.5.6,<0.6"
 
+[tool.pixi.feature.voice.target.win-64.dependencies]
 "whisper.cpp" = { version = "==1.9.3", build = "h97f4ef8_0" }
 
-[tool.pixi.pypi-dependencies]
-pyside6 = "==6.12.0"
-pyside6-webengine = "==6.12.0.140"
+[tool.pixi.feature.voice.target.linux-64.dependencies]
+"whisper.cpp" = { version = "==1.9.3", build = "ha70c574_0" }
+
+[tool.pixi.feature.voice.pypi-dependencies]
 sherpa-onnx = "==2.0.1"
 onnxruntime = "==1.31.1"
+
+[tool.pixi.feature.voice.target.win-64.pypi-dependencies]
 voicevox-core = { url = "https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/voicevox_core-0.17.1-cp310-abi3-win_amd64.whl" }
+
+[tool.pixi.feature.voice.target.linux-64.pypi-dependencies]
+voicevox-core = { url = "https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/voicevox_core-0.17.1-cp310-abi3-manylinux_2_34_x86_64.whl" }
+piper-tts = ">=1.9,<2"
+
+[tool.pixi.feature.desktop.pypi-dependencies]
+pyside6 = "==6.12.0"
+pyside6-webengine = "==6.12.0.140"
 
 [tool.pixi.activation.env]
 PYTHONPATH = "src"
@@ -39,11 +61,14 @@ PYTHONNOUSERSITE = "1"
 pytest = ">=8.0"
 
 [tool.pixi.environments]
-default = { features = ["test"], solve-group = "default" }
+default = { features = ["voice", "desktop", "test"], solve-group = "amane" }
+headless = { features = ["test"], solve-group = "amane" }
+
+[tool.pixi.feature.desktop.tasks]
+companion = "python -m amane.desktop.launcher"
 
 [tool.pixi.tasks]
 start = "python -m amane"
-companion = "python -m amane.desktop.launcher"
 test = "pytest -v -m \"not integration\""
 test-all = "pytest -v"
 test-integration = "pytest -v -m \"integration\""

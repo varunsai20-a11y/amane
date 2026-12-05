@@ -23,8 +23,8 @@ VALID_REVIEW_STATUSES = frozenset(
 
 def _get_default_encryption_service() -> Any:
     try:
-        from amane.vault.encryption import WindowsDPAPIEncryptionService
-        return WindowsDPAPIEncryptionService()
+        from amane.vault.encryption import default_encryption_service
+        return default_encryption_service()
     except Exception:
         return None
 

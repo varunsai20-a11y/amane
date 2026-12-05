@@ -30,13 +30,13 @@ from amane.matching.relevance import (
 from amane.matching.status import CanonicalJobStatus, resolve_canonical_job_status
 from amane.storage.career_repository import CareerRepository, JobNotFoundError, JobPosting
 from amane.storage.db import connect_db
-from amane.vault.encryption import WindowsDPAPIEncryptionService
+from amane.vault.encryption import default_encryption_service
 
 
 def _get_career_repo(conn: Any = None) -> CareerRepository:
     """Resolve or construct CareerRepository with DPAPI encryption."""
     c = conn or connect_db()
-    enc = WindowsDPAPIEncryptionService()
+    enc = default_encryption_service()
     return CareerRepository(c, encryption_service=enc)
 
 

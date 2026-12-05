@@ -554,8 +554,8 @@ def run_migration_007(
     try:
         if encryption_service is None:
             try:
-                from amane.vault.encryption import WindowsDPAPIEncryptionService
-                encryption_service = WindowsDPAPIEncryptionService()
+                from amane.vault.encryption import default_encryption_service
+                encryption_service = default_encryption_service()
             except Exception as exc:
                 raise MigrationSafetyError(f"Encryption service unavailable for Migration 007: {exc}") from exc
 

@@ -596,7 +596,7 @@ class TestAudioTranscriptionService:
         assert res.success is False
         assert "not found" in (res.error_message or "")
 
-    def test_successful_transcription_and_temp_file_cleanup(self, tmp_path: Path) -> None:
+    def test_successful_transcription_from_in_memory_wav(self, tmp_path: Path) -> None:
         mock_runtime = MagicMock(spec=WhisperCppRuntime)
         mock_runtime.is_available.return_value = True
 
@@ -605,11 +605,12 @@ class TestAudioTranscriptionService:
         mock_mgr = MagicMock(spec=STTModelManager)
         mock_mgr.validate_model.return_value = mock_model_file
 
-        created_wav_paths: list[Path] = []
+        transcript_dirs: list[Path] = []
 
-        def _mock_transcribe(audio_path: Path, **kwargs: Any) -> dict[str, Any]:
-            created_wav_paths.append(Path(audio_path))
-            assert Path(audio_path).is_file()  # WAV file must exist during inference
+        def _mock_transcribe(audio_path: bytes, output_stem: Path, **kwargs: Any) -> dict[str, Any]:
+            transcript_dirs.append(output_stem.parent)
+            assert audio_path.startswith(b"RIFF")
+            assert not list(output_stem.parent.iterdir())
             return {
                 "text": "Hello, this is Amane.",
                 "language": "en",
@@ -634,9 +635,9 @@ class TestAudioTranscriptionService:
         assert res.has_speech is True
         assert len(res.segments) == 1
 
-        # Verify temporary WAV file was deleted after inference
-        assert len(created_wav_paths) == 1
-        assert not created_wav_paths[0].exists()
+        # Verify the transcript directory was removed after inference.
+        assert len(transcript_dirs) == 1
+        assert not transcript_dirs[0].exists()
 
     def test_temp_file_cleanup_on_exception(self, tmp_path: Path) -> None:
         mock_runtime = MagicMock(spec=WhisperCppRuntime)
@@ -647,10 +648,11 @@ class TestAudioTranscriptionService:
         mock_mgr = MagicMock(spec=STTModelManager)
         mock_mgr.validate_model.return_value = mock_model_file
 
-        created_wav_paths: list[Path] = []
+        transcript_dirs: list[Path] = []
 
-        def _failing_transcribe(audio_path: Path, **kwargs: Any) -> dict[str, Any]:
-            created_wav_paths.append(Path(audio_path))
+        def _failing_transcribe(audio_path: bytes, output_stem: Path, **kwargs: Any) -> dict[str, Any]:
+            transcript_dirs.append(output_stem.parent)
+            assert audio_path.startswith(b"RIFF")
             raise RuntimeExecutionError("Subprocess crashed")
 
         mock_runtime.transcribe.side_effect = _failing_transcribe
@@ -665,9 +667,9 @@ class TestAudioTranscriptionService:
 
         assert res.success is False
         assert "Subprocess crashed" in (res.error_message or "")
-        # Verify temporary WAV file was cleaned up despite exception
-        assert len(created_wav_paths) == 1
-        assert not created_wav_paths[0].exists()
+        # Verify the transcript directory was removed after failure.
+        assert len(transcript_dirs) == 1
+        assert not transcript_dirs[0].exists()
 
 
 # ===========================================================================

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import sys
 from typing import Any
 import unicodedata
 
@@ -158,13 +159,21 @@ def ensure_fonts_registered() -> None:
         except Exception:
             pass
 
-    # 3. Third choice: ReportLab bundled Bitstream Vera fonts
+    # DejaVu Sans includes the currency and punctuation glyphs used in Linux exports.
     try:
         import reportlab
         rl_dir = Path(reportlab.__file__).parent / "fonts"
-        vera_regular = rl_dir / "Vera.ttf"
-        vera_bold = rl_dir / "VeraBd.ttf"
-        vera_italic = rl_dir / "VeraIt.ttf"
+        system_fonts = Path("/usr/share/fonts/truetype/dejavu")
+        if sys.platform == "linux" and (system_fonts / "DejaVuSans.ttf").is_file():
+            vera_regular = system_fonts / "DejaVuSans.ttf"
+            vera_bold = system_fonts / "DejaVuSans-Bold.ttf"
+            vera_italic = system_fonts / "DejaVuSans-Oblique.ttf"
+            source = "DejaVu Sans"
+        else:
+            vera_regular = rl_dir / "Vera.ttf"
+            vera_bold = rl_dir / "VeraBd.ttf"
+            vera_italic = rl_dir / "VeraIt.ttf"
+            source = "ReportLab Bitstream Vera"
         if vera_regular.exists():
             pdfmetrics.registerFont(TTFont("AmaneVera", str(vera_regular)))
             b_name = "AmaneVera-Bold" if vera_bold.exists() else "AmaneVera"
@@ -181,7 +190,7 @@ def ensure_fonts_registered() -> None:
             _SUPPORTS_UNICODE = True
             _SUPPORTS_INDIC = False
             _FONT_METADATA = {
-                "source": "ReportLab Bitstream Vera",
+                "source": source,
                 "path": str(vera_regular),
                 "supported_scripts": ["Latin", "Basic Latin-Extended"],
             }

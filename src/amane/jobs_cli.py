@@ -43,7 +43,7 @@ from amane.storage.career_repository import CareerRepository, JobNotFoundError
 from amane.storage.db import connect_db
 from amane.tailoring.service import CVTailoringService
 from amane.vault.service import CVVaultService
-from amane.vault.encryption import WindowsDPAPIEncryptionService
+from amane.vault.encryption import default_encryption_service
 from amane.verification.service import VerificationService
 
 
@@ -57,10 +57,10 @@ def _resolve_career_repo(repository: Any) -> CareerRepository:
     except TypeError:
         pass
     if hasattr(repository, "_conn"):
-        enc = WindowsDPAPIEncryptionService()
+        enc = default_encryption_service()
         return repo_cls(repository._conn, encryption_service=enc)
     conn = connect_db()
-    enc = WindowsDPAPIEncryptionService()
+    enc = default_encryption_service()
     return repo_cls(conn, encryption_service=enc)
 
 

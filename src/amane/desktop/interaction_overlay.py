@@ -48,7 +48,7 @@ class InteractionOverlay(QWidget):
     state_change_requested = Signal(CharacterState)
     theme_toggle_requested = Signal()
     close_requested = Signal()
-    authorization_resolved = Signal(bool)
+    authorization_resolved = Signal(str, bool)
     language_change_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -299,6 +299,7 @@ class InteractionOverlay(QWidget):
 
     def show_authorization_request(self, prompt: str, context: dict[str, Any]) -> None:
         """Display explicit authorization card for protected Category C action."""
+        self._approval_id = context.get("approval_id", "")
         details = context.get("description") or prompt
         tool = context.get("tool_name", "Consequential Operation")
         self.auth_desc_label.setText(f"Action: {tool}\nDetails: {details}")
@@ -311,7 +312,7 @@ class InteractionOverlay(QWidget):
     def _resolve_auth(self, approved: bool) -> None:
         """Emit authorization decision and hide card."""
         self.hide_authorization_request()
-        self.authorization_resolved.emit(approved)
+        self.authorization_resolved.emit(getattr(self, "_approval_id", ""), approved)
 
     def display_subtitles(self, text: str, duration: float, is_translation: bool = False) -> None:
         """Display synchronized English subtitles during speech."""

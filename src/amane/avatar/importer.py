@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from amane.paths import data_dir
 from amane.avatar.character_profile import CharacterProfile
 
 logger = logging.getLogger(__name__)
@@ -40,13 +41,9 @@ class CorruptedImageError(AvatarImportError):
 
 def get_default_avatar_dir() -> Path:
     """Return default avatar storage directory in %LOCALAPPDATA%\\Amane\\avatars."""
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        base_dir = Path(local_app_data) / "Amane" / "avatars"
-    else:
-        base_dir = Path.home() / ".amane" / "avatars"
-    base_dir.mkdir(parents=True, exist_ok=True)
-    return base_dir
+    directory = data_dir() / "avatars"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
 
 
 def _inspect_image_header(file_path: Path) -> tuple[str, tuple[int, int]]:

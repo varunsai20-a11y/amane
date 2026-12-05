@@ -64,6 +64,8 @@ pixi run pytest -v
 
 ---
 
+For Linux Mint Cinnamon, see [Mint setup and validation](docs/LINUX_MINT.md).
+
 ## 3. Usage & Interactive Commands
 
 ### Start Interactive Chat Session

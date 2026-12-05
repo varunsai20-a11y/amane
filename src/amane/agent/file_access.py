@@ -1,4 +1,4 @@
-"""Local Windows file access anchored to directory handles."""
+"""Local file access anchored to directory handles."""
 
 from contextlib import ExitStack, contextmanager
 import ctypes
@@ -44,6 +44,12 @@ class _IoStatus(ctypes.Structure):
 
 
 def _absolute_path(value: str) -> Path:
+    if sys.platform == "linux":
+        raw = Path(value)
+        if (not value.strip() or value.startswith("//") or "\\" in value or ".." in raw.parts
+                or any(unicodedata.category(c).startswith("C") for c in value)):
+            raise FileAccessError("Use a local path without traversal or control characters.")
+        return Path(os.path.abspath(raw))
     raw = PureWindowsPath(value)
     if (not value.strip() or raw.drive and not raw.is_absolute()
             or raw.root and not raw.drive or raw.drive.startswith("\\")):
@@ -173,18 +179,26 @@ class AgentFileAccess:
     """Empty by default. A one-off callback is supplied only by the synchronous CLI."""
 
     def __init__(self, roots: tuple[str, ...] = (), confirm_file: Callable[[str, str], bool] | None = None):
-        if any(not PureWindowsPath(root).is_absolute() for root in roots):
+        path_type = Path if sys.platform == "linux" else PureWindowsPath
+        if any(not path_type(root).is_absolute() for root in roots):
             raise FileAccessError("AMANE_AGENT_FILE_ROOTS must contain absolute local directory paths.")
         self.roots = tuple(_absolute_path(root) for root in roots)
         self.confirm_file = confirm_file
 
     def _approved(self, path: Path) -> bool:
+        if sys.platform == "linux":
+            return any(path.is_relative_to(root) for root in self.roots)
         parts = tuple(map(_path_case, path.parts))
         return any(parts[:len(root.parts)] == tuple(map(_path_case, root.parts)) for root in self.roots)
 
     @contextmanager
     def _directory(self, path: Path, *, share: int = 1):
-        files = _WindowsFiles()
+        if sys.platform == "linux":
+            from amane.agent.linux_files import LinuxFiles
+
+            files = LinuxFiles()
+        else:
+            files = _WindowsFiles()
         with ExitStack() as stack:
             handle = files.root(path.anchor)
             stack.callback(files.close, handle)
@@ -212,13 +226,17 @@ class AgentFileAccess:
                     if not self.confirm_file(tool, str(Path(parent_name) / path.name)):
                         raise FileAccessError("One-off file authorisation was denied.")
                 handle = files.child(parent, path.name, directory=False, create=create)
-                import msvcrt
                 try:
                     if not create:
                         canonical = files.canonical(handle, path, directory=False)
                         if needs_confirmation and not self.confirm_file(tool, canonical):
                             raise FileAccessError("One-off file authorisation was denied.")
-                    fd = msvcrt.open_osfhandle(handle, os.O_BINARY | (os.O_WRONLY if create else os.O_RDONLY))
+                    if sys.platform == "win32":
+                        import msvcrt
+
+                        fd = msvcrt.open_osfhandle(handle, os.O_BINARY | (os.O_WRONLY if create else os.O_RDONLY))
+                    else:
+                        fd = handle
                 except BaseException:
                     files.close(handle)
                     raise
@@ -258,7 +276,10 @@ class AgentFileAccess:
                 handle = files.child(parent, path.name, directory=False, delete=True)
                 try:
                     canonical = files.canonical(handle, path, directory=False)
-                    files.delete(handle)
+                    if sys.platform == "linux":
+                        files.delete_entry(parent, path.name, handle)
+                    else:
+                        files.delete(handle)
                 finally:
                     files.close(handle)
         except OSError as exc:
@@ -291,7 +312,7 @@ class AgentFileAccess:
                     try:
                         files.canonical(child, item, directory=True)
                         collect(files, item, child)
-                    except FileAccessError:
+                    except (FileAccessError, OSError):
                         continue
                     finally:
                         files.close(child)

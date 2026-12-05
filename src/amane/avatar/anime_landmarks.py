@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from amane.paths import data_dir
 from amane.avatar.character_store import _read
 
 MODEL_SHA256 = "eacea92846c14b6dc6c6cc37d3db74fc95d728db1068e9bffe40d9788d5a0388"
@@ -112,7 +113,7 @@ def decode(heatmaps, mapping):
 def estimate(rgb, box, model_path=None):
     import onnxruntime as ort
 
-    root = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Amane"
+    root = data_dir(windows_default="Amane")
     path = Path(model_path) if model_path else root / "models/anime-landmarks/hrnetv2-w18-op17.onnx"
     model = _read(path, MODEL_SIZE)
     if len(model) != MODEL_SIZE or hashlib.sha256(model).hexdigest() != MODEL_SHA256:

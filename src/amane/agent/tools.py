@@ -228,6 +228,10 @@ def _filetime_to_int(ft: _FILETIME) -> int:
 
 def _sample_cpu_percent(sample_interval: float = 0.08) -> float | None:
     """Sample real-time CPU % load on Windows via GetSystemTimes."""
+    if sys.platform == "linux":
+        import psutil
+
+        return psutil.cpu_percent(interval=sample_interval)
     if sys.platform != "win32":
         return None
     try:
@@ -307,10 +311,13 @@ class GetSystemInfoTool(BaseTool):
                 info["ram_total_gb"] = total_gb
                 info["ram_available_gb"] = avail_gb
                 info["ram_percent"] = stat.dwMemoryLoad
-        else:
-            info["ram_total_gb"] = 16.0
-            info["ram_available_gb"] = 8.0
-            info["ram_percent"] = 50
+        elif sys.platform == "linux":
+            import psutil
+
+            memory = psutil.virtual_memory()
+            info["ram_total_gb"] = round(memory.total / 1024**3, 2)
+            info["ram_available_gb"] = round(memory.available / 1024**3, 2)
+            info["ram_percent"] = memory.percent
 
         return info
 

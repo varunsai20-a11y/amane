@@ -37,7 +37,7 @@ from amane.applications.models import (
     VALID_PACKAGE_STATUSES,
     get_utc_now_iso,
 )
-from amane.vault.encryption import WindowsDPAPIEncryptionService
+from amane.vault.encryption import EncryptionService, default_encryption_service
 
 
 CREATE_PACKAGES_SCHEMA_SQL = """
@@ -128,10 +128,10 @@ class ApplicationPackageRepository:
     def __init__(
         self,
         conn: sqlite3.Connection,
-        encryption_service: WindowsDPAPIEncryptionService | None = None,
+        encryption_service: EncryptionService | None = None,
     ) -> None:
         self._conn = conn
-        self._enc = encryption_service or WindowsDPAPIEncryptionService()
+        self._enc = encryption_service or default_encryption_service()
         self.ensure_schema()
 
     @contextmanager

@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any, Callable
 import httpx
 
+from amane.paths import data_dir
+
 
 class STTModelError(Exception):
     """Base exception for STT model management errors."""
@@ -66,10 +68,7 @@ def get_default_models_dir() -> Path:
     if env_dir is not None and env_dir.strip():
         return Path(env_dir.strip())
 
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data is not None and local_app_data.strip():
-        return Path(local_app_data) / "Amane" / "models"
-    return Path.home() / ".amane" / "models"
+    return data_dir() / "models"
 
 
 class STTModelManager:

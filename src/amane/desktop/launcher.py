@@ -29,6 +29,8 @@ _SRC_DIR = str(Path(__file__).resolve().parents[3] / "src")
 if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
+from amane.paths import state_dir
+
 logger = logging.getLogger("amane.launcher")
 
 AMANE_SINGLE_INSTANCE_MUTEX = "Local\\Amane_Desktop_Companion_SingleInstance_Mutex"
@@ -62,17 +64,17 @@ def get_pythonw_executable() -> Path:
 
 def get_log_dir() -> Path:
     """Return path to Amane log directory in %LOCALAPPDATA%\\Amane\\logs."""
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        base_dir = Path(local_app_data) / "Amane" / "logs"
-    else:
-        base_dir = Path.home() / ".amane" / "logs"
+    base_dir = state_dir() / "logs"
     base_dir.mkdir(parents=True, exist_ok=True)
     return base_dir
 
 
 def is_companion_running() -> bool:
     """Check if an instance of Amane Desktop Companion is currently running."""
+    if sys.platform == "linux":
+        from amane.desktop.linux_activation import contact_companion
+
+        return contact_companion(activate=False)
     if sys.platform != "win32":
         return False
 
@@ -89,6 +91,10 @@ def is_companion_running() -> bool:
 
 def activate_running_companion() -> bool:
     """Signal the active companion instance to show its assistant overlay."""
+    if sys.platform == "linux":
+        from amane.desktop.linux_activation import contact_companion
+
+        return contact_companion(activate=True)
     if sys.platform != "win32":
         return False
 
@@ -262,7 +268,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("Amane is not currently running.")
             return 1
 
-    if args.foreground:
+    if args.foreground or sys.platform == "linux":
         from amane.desktop.app import run_desktop_app
         extra_args = ["--allow-multiple"] if args.allow_multiple else []
         return run_desktop_app(extra_args)

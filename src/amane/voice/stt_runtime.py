@@ -119,7 +119,7 @@ class WhisperCppRuntime:
 
     def transcribe(
         self,
-        audio_path: Path | str,
+        audio_path: Path | str | bytes,
         model_path: Path | str,
         language: str = "auto",
         prompt: str | None = None,
@@ -131,7 +131,7 @@ class WhisperCppRuntime:
         """Execute CPU-only transcription of a WAV file using whisper-cli.
 
         Args:
-            audio_path: Path to the 16kHz mono WAV file.
+            audio_path: Path to a mono WAV file, or WAV bytes piped to stdin.
             model_path: Path to the ggml whisper model file.
             language: Spoken language code ('auto' for detection, 'en', 'ja', etc.).
             prompt: Optional initial prompt to bias decoding toward specific vocabulary/domain.
@@ -153,15 +153,18 @@ class WhisperCppRuntime:
             RuntimeExecutionError: If whisper-cli returns non-zero exit code.
         """
         exe = self.get_executable_path()
-        audio = Path(audio_path).resolve()
+        raw_wav = audio_path if isinstance(audio_path, bytes) else None
+        audio = None if raw_wav is not None else Path(audio_path).resolve()
         model = Path(model_path).resolve()
 
-        if not audio.is_file():
+        if audio is not None and not audio.is_file():
             raise FileNotFoundError(f"Input audio file not found: {audio}")
         if not model.is_file():
             raise FileNotFoundError(f"Model file not found: {model}")
 
         if output_stem is None:
+            if audio is None:
+                raise ValueError("An output stem in a private directory is required for in-memory WAV input.")
             stem = audio.with_suffix("")
         else:
             stem = Path(output_stem)
@@ -176,7 +179,7 @@ class WhisperCppRuntime:
             "-m",
             str(model),
             "-f",
-            str(audio),
+            str(audio) if audio is not None else "-",
             "-t",
             str(thread_count),
             "-l",
@@ -192,16 +195,14 @@ class WhisperCppRuntime:
             cmd.extend(["--prompt", str(prompt).strip()])
 
         try:
+            stream_options = {"input": raw_wav} if raw_wav is not None else {
+                "text": True, "encoding": "utf-8", "errors": "replace",
+            }
             proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_seconds,
-                shell=False,
-                check=False,
+                cmd, capture_output=True, timeout=timeout_seconds, shell=False, check=False, **stream_options
             )
+            stdout = proc.stdout.decode("utf-8", errors="replace") if isinstance(proc.stdout, bytes) else proc.stdout
+            stderr = proc.stderr.decode("utf-8", errors="replace") if isinstance(proc.stderr, bytes) else proc.stderr
         except subprocess.TimeoutExpired as exc:
             self._cleanup_generated_files(stem)
             raise RuntimeTimeoutError(
@@ -212,7 +213,7 @@ class WhisperCppRuntime:
             raise STTRuntimeError(f"Failed to launch whisper-cli: {exc}") from exc
 
         if proc.returncode != 0:
-            err_msg = (proc.stderr or proc.stdout or "").strip()
+            err_msg = (stderr or stdout or "").strip()
             self._cleanup_generated_files(stem)
             raise RuntimeExecutionError(
                 f"whisper-cli failed with exit code {proc.returncode}: {err_msg}"
@@ -252,7 +253,7 @@ class WhisperCppRuntime:
             else:
                 # Fallback: parse plain text output from stdout
                 result_text, segments, detected_language = self._parse_stdout_fallback(
-                    proc.stdout, lang_arg
+                    stdout, lang_arg
                 )
         finally:
             self._cleanup_generated_files(stem)
@@ -261,7 +262,7 @@ class WhisperCppRuntime:
             "text": result_text,
             "language": detected_language,
             "segments": segments,
-            "raw_stdout": proc.stdout,
+            "raw_stdout": stdout,
         }
 
     def _cleanup_generated_files(self, stem: Path) -> None:

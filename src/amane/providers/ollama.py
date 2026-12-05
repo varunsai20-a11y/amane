@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import Callable
 import time
 from typing import Any
@@ -126,23 +127,7 @@ class OllamaProvider:
             raise ProviderResponseError("Chat messages sequence cannot be empty.")
 
         url = f"{self.base_url}/api/chat"
-        payload_messages: list[dict[str, str]] = []
-
-        effective_system = system if system is not None else self.system_prompt
-        if effective_system and effective_system.strip():
-            payload_messages.append({"role": "system", "content": effective_system.strip()})
-
-        for msg in messages:
-            payload_messages.append({
-                "role": msg["role"],
-                "content": msg["content"],
-            })
-
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "messages": payload_messages,
-            "stream": False,
-        }
+        payload = self._chat_payload(messages, system, stream=False)
 
         try:
             response = self._client.post(url, json=payload)
@@ -179,6 +164,63 @@ class OllamaProvider:
             raise ProviderResponseError("Ollama response contained a missing or empty 'content' field.")
 
         return raw_content
+
+    def _chat_payload(self, messages, system, *, stream: bool) -> dict[str, Any]:
+        payload_messages: list[dict[str, str]] = []
+
+        effective_system = system if system is not None else self.system_prompt
+        if effective_system and effective_system.strip():
+            payload_messages.append({"role": "system", "content": effective_system.strip()})
+
+        for msg in messages:
+            payload_messages.append({
+                "role": msg["role"],
+                "content": msg["content"],
+            })
+
+        return {
+            "model": self.model,
+            "messages": payload_messages,
+            "stream": stream,
+        }
+
+    async def stream_chat(self, messages: list[dict[str, str]], system: str | None = None):
+        """Stream Ollama reply text and close the transport on cancellation."""
+        if self._custom_client:
+            yield self.chat(messages, system=system)
+            return
+        url = f"{self.base_url}/api/chat"
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                async with client.stream("POST", url, json=self._chat_payload(messages, system, stream=True)) as response:
+                    if response.is_error:
+                        await response.aread()
+                        response.raise_for_status()
+                    has_text = False
+                    async for line in response.aiter_lines():
+                        if not line:
+                            continue
+                        event = json.loads(line)
+                        if not isinstance(event, dict) or event.get("error"):
+                            raise ProviderResponseError("Ollama interrupted the streamed reply.")
+                        message = event.get("message") or {}
+                        if not isinstance(message, dict):
+                            raise ProviderResponseError("Ollama returned an invalid streamed message.")
+                        content = message.get("content", "")
+                        if isinstance(content, str) and content:
+                            has_text = has_text or bool(content.strip())
+                            yield content
+                        if event.get("done") is True and has_text:
+                            return
+                    raise ProviderResponseError("Ollama finished without a complete text reply.")
+        except httpx.HTTPStatusError as exc:
+            raise ProviderResponseError(_format_http_status_error(exc)) from exc
+        except httpx.TimeoutException as exc:
+            raise ProviderTimeoutError(f"Request to Ollama timed out after {self.timeout}s.") from exc
+        except httpx.RequestError as exc:
+            raise ProviderConnectionError(f"Network request to Ollama failed at {self.base_url}.") from exc
+        except ValueError as exc:
+            raise ProviderResponseError("Ollama returned a malformed streamed reply.") from exc
 
     def get_installed_models(self) -> list[str]:
         """Query Ollama /api/tags and return a list of installed model names."""

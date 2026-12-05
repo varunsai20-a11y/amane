@@ -448,13 +448,14 @@ class TestCheckpoint2B8DesktopIntegrationAndSecurity:
     """Verify complete desktop workflow orchestration and Category C authorization gates."""
 
     def test_category_c_authorization_gate_in_desktop_bridge(self, mock_bridge: DesktopBackendBridge) -> None:
+        mock_bridge._turn_worker.turn = mock_bridge._new_text_turn()
         auth_requests = []
         mock_bridge.authorization_requested.connect(lambda prompt, ctx: auth_requests.append((prompt, ctx)))
 
         # Run authorization in worker thread and approve from test
         def approve_after_signal():
             if wait_until(lambda: len(auth_requests) >= 1, timeout=2.0):
-                mock_bridge.resolve_authorization(True)
+                mock_bridge.resolve_authorization(auth_requests[0][1]["approval_id"], True)
 
         worker = threading.Thread(target=approve_after_signal)
         worker.start()
@@ -474,12 +475,13 @@ class TestCheckpoint2B8DesktopIntegrationAndSecurity:
         assert "Permanently delete critical document" in prompt_txt
 
     def test_category_c_authorization_denial_in_desktop_bridge(self, mock_bridge: DesktopBackendBridge) -> None:
+        mock_bridge._turn_worker.turn = mock_bridge._new_text_turn()
         auth_requests = []
         mock_bridge.authorization_requested.connect(lambda prompt, ctx: auth_requests.append((prompt, ctx)))
 
         def deny_after_signal():
             if wait_until(lambda: len(auth_requests) >= 1, timeout=2.0):
-                mock_bridge.resolve_authorization(False)
+                mock_bridge.resolve_authorization(auth_requests[0][1]["approval_id"], False)
 
         worker = threading.Thread(target=deny_after_signal)
         worker.start()

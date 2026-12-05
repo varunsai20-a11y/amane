@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from amane.paths import data_dir
 from amane.avatar.character_profile import CharacterProfile
 
 logger = logging.getLogger(__name__)
@@ -24,13 +25,9 @@ logger = logging.getLogger(__name__)
 
 def get_default_library_path() -> Path:
     """Return default profile metadata JSON path in %LOCALAPPDATA%\\Amane."""
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        base_dir = Path(local_app_data) / "Amane"
-    else:
-        base_dir = Path.home() / ".amane"
-    base_dir.mkdir(parents=True, exist_ok=True)
-    return base_dir / "avatar_profiles.json"
+    directory = data_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / "avatar_profiles.json"
 
 
 class AvatarLibrary:

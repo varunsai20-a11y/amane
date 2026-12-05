@@ -8,6 +8,7 @@ import sys
 import threading
 from typing import Any
 
+from amane.text_turn import TextTurn, TurnEvent, model_reply
 from amane.config import ConfigurationError, Settings
 from amane.providers.base import (
     ChatProvider,
@@ -19,8 +20,6 @@ from amane.providers.base import (
 )
 from amane.jobs_cli import handle_jobs_command
 from amane.vault.cli_handler import handle_vault_command
-from amane.voice.cli_mode import run_voice_mode
-from amane.voice.session_manager import VoiceSessionManager
 from amane.providers.ollama import OllamaProvider
 from amane.research.base import (
     SearchAuthenticationError,
@@ -42,6 +41,13 @@ from amane.storage.repository import (
     StorageValidationError,
     VALID_MEMORY_CATEGORIES,
 )
+
+def run_voice_mode(*args, **kwargs):
+    """Load the optional voice runtime only when entering voice mode."""
+    from amane.voice.cli_mode import run_voice_mode as run
+
+    return run(*args, **kwargs)
+
 
 EXIT_COMMANDS = frozenset({"/exit", "/quit"})
 
@@ -862,12 +868,33 @@ def run_repl(
         except Exception:
             pass
 
+    active_agent_turn: TextTurn | None = None
+
+    def _on_agent_event(event: TurnEvent) -> None:
+        if event.kind == "tool_progress":
+            print_fn(f"[Task Progress] {event.payload['message']}")
+        elif event.kind == "approval_requested" and active_agent_turn is not None:
+            try:
+                answer = input_fn(f"\n{event.payload['prompt']} ")
+                approved = answer.strip().lower() in ("yes", "y")
+            except Exception:
+                approved = False
+            active_agent_turn.resolve_approval(event.payload["approval_id"], approved)
+
     def _agent_confirm(p: str, ctx: Any) -> bool:
+        return active_agent_turn.request_approval(p, ctx) if active_agent_turn else False
+
+    def _agent_progress(step: int, message: str) -> None:
+        if active_agent_turn is not None:
+            active_agent_turn.publish("tool_progress", step=step, message=message)
+
+    def _run_agent(prompt: str) -> str:
+        nonlocal active_agent_turn
+        active_agent_turn = TextTurn(_on_agent_event)
         try:
-            ans = input_fn(f"\n{p} ")
-            return ans.strip().lower() in ("yes", "y")
-        except Exception:
-            return False
+            return active_agent_turn.run(lambda: agent_orchestrator.process_request(prompt))
+        finally:
+            active_agent_turn = None
 
     from amane.agent.file_access import AgentFileAccess
 
@@ -879,7 +906,7 @@ def run_repl(
             file_access=AgentFileAccess(settings.agent_file_roots, permissions.confirm_file_operation),
         ),
         permission_manager=permissions,
-        progress_callback=lambda step, msg: print_fn(f"[Task Progress] {msg}"),
+        progress_callback=_agent_progress,
         system_prompt=settings.system_prompt,
     )
 
@@ -1120,6 +1147,7 @@ def run_repl(
                     if not settings.voice_enabled:
                         print_fn("[Voice mode is disabled in configuration. Set AMANE_VOICE_ENABLED=true to enable.]\n")
                         continue
+                    from amane.voice.session_manager import VoiceSessionManager
                     from amane.voice.audio_input import AudioInput
                     from amane.voice.audio_output import AudioOutput
                     from amane.voice.stt_model_manager import STTModelManager
@@ -1179,7 +1207,7 @@ def run_repl(
                             # Route actionable requests to agent orchestrator
                             v_intent = agent_orchestrator.planner.classify_intent(user_prompt_text)
                             if v_intent in (TaskIntent.LOCAL_INSPECTION, TaskIntent.FILE_OPERATION, TaskIntent.MULTI_STEP_TASK):
-                                resp = agent_orchestrator.process_request(user_prompt_text)
+                                resp = _run_agent(user_prompt_text)
                                 repository.add_turn(conversation.id, user_prompt_text, resp)
                                 if task_memory and agent_orchestrator.active_plan and agent_orchestrator.active_plan.steps:
                                     task_memory.save_task(agent_orchestrator.active_plan)
@@ -1228,7 +1256,11 @@ def run_repl(
                                 raise ValueError("Assembled context exceeds character budget.")
 
                             if callable(getattr(provider, "chat", None)):
-                                resp = provider.chat(bounded_messages, system=eff_system)
+                                turn = TextTurn()
+                                resp = turn.run(lambda: model_reply(
+                                    provider, bounded_messages, eff_system,
+                                    lambda: format_generate_fallback_prompt(eff_system, user_prompt_text), turn=turn,
+                                ))
                             else:
                                 fallback_prompt = format_generate_fallback_prompt(eff_system, user_prompt_text)
                                 resp = provider.generate(fallback_prompt)
@@ -1468,7 +1500,7 @@ def run_repl(
                 indicator_factory = activity_indicator_cls or ActivityIndicator
                 try:
                     with indicator_factory(stream=output_stream):
-                        resp = agent_orchestrator.process_request(prompt)
+                        resp = _run_agent(prompt)
                     print_fn(f"\nAmane: {sanitize_terminal_text(resp)}\n")
                     repository.add_turn(conversation.id, prompt, resp)
                     if task_memory and agent_orchestrator.active_plan and agent_orchestrator.active_plan.steps:
@@ -1572,11 +1604,11 @@ def run_repl(
             indicator_factory = activity_indicator_cls or ActivityIndicator
             try:
                 with indicator_factory(stream=output_stream):
-                    if callable(getattr(provider, "chat", None)):
-                        response = provider.chat(context_payload, system=effective_system)
-                    else:
-                        fallback_prompt = format_generate_fallback_prompt(effective_system, prompt)
-                        response = provider.generate(fallback_prompt)
+                    turn = TextTurn()
+                    response = turn.run(lambda: model_reply(
+                        provider, context_payload, effective_system,
+                        lambda: format_generate_fallback_prompt(effective_system, prompt), turn=turn,
+                    ))
                 print_fn(f"\nAmane: {sanitize_terminal_text(response)}\n")
             except KeyboardInterrupt:
                 print_fn("\n[Generation cancelled by user]\n")
@@ -1641,7 +1673,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="amane",
-        description="Amane - Windows-first, local-first personal AI assistant",
+        description="Amane - Local-first personal AI assistant",
     )
     parser.add_argument(
         "--list",
@@ -1747,6 +1779,7 @@ def main(argv: list[str] | None = None) -> int:
         if not resolved_settings.voice_enabled:
             print("[Voice mode is disabled in configuration. Set AMANE_VOICE_ENABLED=true to enable.]", file=sys.stderr)
             return 1
+        from amane.voice.session_manager import VoiceSessionManager
         from amane.voice.audio_input import AudioInput
         from amane.voice.audio_output import AudioOutput
         from amane.voice.stt_model_manager import STTModelManager
@@ -1902,7 +1935,11 @@ def main(argv: list[str] | None = None) -> int:
                         raise ValueError("Assembled context exceeds character budget.")
 
                     if callable(getattr(provider, "chat", None)):
-                        resp = provider.chat(bounded_messages, system=eff_system)
+                        turn = TextTurn()
+                        resp = turn.run(lambda: model_reply(
+                            provider, bounded_messages, eff_system,
+                            lambda: format_generate_fallback_prompt(eff_system, user_prompt_text), turn=turn,
+                        ))
                     else:
                         fallback_prompt = format_generate_fallback_prompt(eff_system, user_prompt_text)
                         resp = provider.generate(fallback_prompt)

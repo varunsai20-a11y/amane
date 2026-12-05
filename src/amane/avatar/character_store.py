@@ -10,6 +10,7 @@ import stat
 import tempfile
 from uuid import uuid4
 
+from amane.paths import data_dir
 from amane.agent.file_access import AgentFileAccess, _absolute_path
 from amane.avatar.vrm_model import MAX_FILE, SEED_SHA256, ValidatedModel, validate_model
 
@@ -94,7 +95,7 @@ class CharacterStore:
 
     def __init__(self, root=None):
         self.root = Path(root) if root is not None else (
-            Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Amane" / "characters"
+            data_dir(windows_default="Amane") / "characters"
         )
 
     def directory(self, character_id):

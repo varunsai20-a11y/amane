@@ -249,7 +249,7 @@ async def test_gate6_e2e_successful_workflow_on_local_fixture(workflow_env):
     assert "[Step 4/15] Document Export: PDF CV verified" in full_log_text
     assert "[Step 5/15] Application Package:" in full_log_text
     assert "[Step 6/15] Target Form Origin: Verified local fixture" in full_log_text
-    assert "[Step 7/15] Browser Containment: Launching Playwright session in Windows Job Object" in full_log_text
+    assert "[Step 7/15] Browser Containment: Launching a dedicated Playwright session" in full_log_text
     assert "[Step 8/15] Form Inspection:" in full_log_text
     assert "[Step 9/15] Form Mapping:" in full_log_text
     assert "[Step 10/15] Supervised Review: Enforcing granular per-field confirmation" in full_log_text

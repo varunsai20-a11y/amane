@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from amane.paths import config_dir
+
 logger = logging.getLogger(__name__)
 
 COMPANION_SIZES: dict[str, tuple[int, int]] = {
@@ -45,13 +47,9 @@ def animation_preferences(value: Any = None) -> dict[str, bool | float]:
 
 def get_default_settings_path() -> Path:
     """Return default settings JSON file path in %LOCALAPPDATA%\\Amane."""
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        base_dir = Path(local_app_data) / "Amane"
-    else:
-        base_dir = Path.home() / ".amane"
-    base_dir.mkdir(parents=True, exist_ok=True)
-    return base_dir / "companion_settings.json"
+    directory = config_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / "companion_settings.json"
 
 
 @dataclass

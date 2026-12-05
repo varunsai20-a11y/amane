@@ -46,7 +46,7 @@ from amane.browser.session import ContainedBrowserSession
 from amane.export.service import CVExportService, is_reparse_point_or_symlink
 from amane.matching.service import MatchingService
 from amane.storage.career_repository import CareerRepository, JobNotFoundError
-from amane.vault.encryption import WindowsDPAPIEncryptionService
+from amane.vault.encryption import default_encryption_service
 
 
 class WorkflowSecurityError(Exception):
@@ -228,7 +228,7 @@ async def run_end_to_end_application_workflow(
             "or interactive prompt_fn."
         )
 
-    enc_service = encryption_service or WindowsDPAPIEncryptionService()
+    enc_service = encryption_service or default_encryption_service()
     pkg_svc = package_service or ApplicationPackageService(repository=career_repo)
     exp_svc = export_service or CVExportService(repository=career_repo)
 
@@ -334,7 +334,7 @@ async def run_end_to_end_application_workflow(
     # -------------------------------------------------------------------------
     # 7. Process-Contained Browser Lifecycle & Form Inspection
     # -------------------------------------------------------------------------
-    print_fn("[Step 7/15] Browser Containment: Launching Playwright session in Windows Job Object...")
+    print_fn("[Step 7/15] Browser Containment: Launching a dedicated Playwright session...")
     async with ContainedBrowserSession() as page:
         await page.goto(nav_url)
         initial_origin, is_external = classify_origin(nav_url)

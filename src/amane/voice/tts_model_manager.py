@@ -9,9 +9,12 @@ Provides secure discovery, validation, and retrieval of VOICEVOX Core runtime as
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 import httpx
+
+from amane.paths import data_dir
 
 
 class TTSModelError(Exception):
@@ -64,10 +67,7 @@ def get_default_voicevox_dir() -> Path:
     if env_dir is not None and env_dir.strip():
         return Path(env_dir.strip())
 
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data is not None and local_app_data.strip():
-        return Path(local_app_data) / "Amane" / "voicevox"
-    return Path.home() / ".amane" / "voicevox"
+    return data_dir() / "voicevox"
 
 
 class TTSModelManager:
@@ -86,34 +86,14 @@ class TTSModelManager:
         self._http_client = http_client
 
     def get_onnxruntime_path(self) -> Path:
-        """Resolve the path to voicevox_onnxruntime.dll.
-
-        Searches within base_dir/onnxruntime recursively for voicevox_onnxruntime.dll.
-        """
-        # Direct check in common extraction layouts
-        candidates = [
-            self.base_dir / "onnxruntime" / "lib" / "voicevox_onnxruntime.dll",
-            self.base_dir / "onnxruntime" / "voicevox_onnxruntime.dll",
-        ]
+        """Resolve the native VOICEVOX ONNX Runtime shared library."""
+        library = "libvoicevox_onnxruntime.so*" if sys.platform == "linux" else "voicevox_onnxruntime.dll"
+        runtime = self.base_dir / "onnxruntime"
+        candidates = sorted(runtime.rglob(library)) + sorted(self.base_dir.glob(library))
         for candidate in candidates:
-            if candidate.is_file() and candidate.stat().st_size > 0:
+            if candidate.is_file() and candidate.stat().st_size:
                 return candidate
-
-        # Recursive search in onnxruntime directory
-        ort_dir = self.base_dir / "onnxruntime"
-        if ort_dir.is_dir():
-            for dll in ort_dir.rglob("voicevox_onnxruntime.dll"):
-                if dll.is_file() and dll.stat().st_size > 0:
-                    return dll
-
-        # Also check base_dir itself
-        for dll in self.base_dir.glob("voicevox_onnxruntime*.dll"):
-            if dll.is_file() and dll.stat().st_size > 0:
-                return dll
-
-        raise TTSModelNotFoundError(
-            f"VOICEVOX ONNX Runtime DLL not found in {self.base_dir / 'onnxruntime'}."
-        )
+        raise TTSModelNotFoundError(f"VOICEVOX ONNX Runtime ({library}) not found in {runtime}.")
 
     def get_open_jtalk_dict_path(self) -> Path:
         """Resolve the path to the Open JTalk UTF-8 dictionary directory."""

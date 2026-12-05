@@ -76,6 +76,19 @@ class PermissionManager:
         """Read-only access to audit trail."""
         return list(self._audit_log)
 
+    def confirm_file_operation(self, tool: str, path: str) -> bool:
+        """Request approval for one exact operation during this synchronous invocation."""
+        category = ToolCategory.CATEGORY_B_REVERSIBLE if tool == "write_draft_file" else ToolCategory.CATEGORY_A_READ_ONLY
+        arguments = {"file_path": path}
+        approved = bool(self.confirmation_callback and self.confirmation_callback(
+            f'Allow {tool} once for "{path}"? (yes/no)', {"tool": tool, "args": arguments}
+        ))
+        self._audit_log.append(AuditRecord(
+            tool_name=tool, category=category, arguments=arguments,
+            authorized=approved, confirmed_by_user=approved, details="One-off file access",
+        ))
+        return approved
+
     def check_authorization(
         self,
         tool_name: str,

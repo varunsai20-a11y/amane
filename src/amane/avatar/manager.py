@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QWidget
 
 from amane.avatar.background_removal import process_character_image_file
 from amane.avatar.character_profile import CharacterProfile
+from amane.avatar.character_store import CharacterStore
 from amane.avatar.importer import AvatarImporter
 from amane.avatar.library import AvatarLibrary
 from amane.avatar.renderers.base import BaseCharacterRenderer
@@ -44,6 +45,7 @@ class AvatarManager(QObject):
         super().__init__(parent)
         self.importer: AvatarImporter = importer or AvatarImporter(storage_dir=storage_dir)
         self.library: AvatarLibrary = library or AvatarLibrary(storage_dir=self.importer.storage_dir)
+        self.characters = CharacterStore()
 
     def list_profiles(self) -> list[CharacterProfile]:
         """Return list of all registered character profiles."""
@@ -205,6 +207,18 @@ class AvatarManager(QObject):
                 self.active_avatar_changed.emit(active)
             self.profiles_updated.emit()
         return success
+
+    def create_test_renderer(self, parent: QWidget) -> BaseCharacterRenderer:
+        """Build the session-only renderer without changing the active avatar profile."""
+        from amane.avatar.renderers.webgl_renderer import WebGLTestRenderer
+
+        return WebGLTestRenderer(parent)
+
+    def load_experimental_character(self):
+        """Validate the approved local character without changing the active avatar profile."""
+        from amane.avatar.character_store import load_seed_character
+
+        return load_seed_character()
 
     def create_active_renderer(self, parent: QWidget | None = None) -> BaseCharacterRenderer:
         """Instantiate the appropriate renderer for the currently active profile.

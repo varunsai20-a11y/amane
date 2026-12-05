@@ -26,16 +26,8 @@ from amane.agent.executor import TaskExecutor
 from amane.agent.models import StepStatus, TaskIntent, TaskPlan, TaskStatus, TaskStep
 from amane.agent.permissions import PermissionManager
 from amane.agent.tools import ToolValidationError, create_default_tool_registry
-from amane.storage.career_repository import CareerRepository, JobNotFoundError
-from amane.storage.db import connect_db
-from amane.vault.encryption import WindowsDPAPIEncryptionService
-
-
-@pytest.fixture
-def career_repo():
-    conn = connect_db()
-    enc = WindowsDPAPIEncryptionService()
-    return CareerRepository(conn, encryption_service=enc)
+from amane.storage.career_repository import JobNotFoundError
+from tests.fixtures.career_fixtures import career_repo
 
 
 # -----------------------------------------------------------------------------

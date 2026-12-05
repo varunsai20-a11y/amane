@@ -27,6 +27,7 @@ from typing import Any, Callable
 import numpy as np
 from PySide6.QtCore import QObject, Signal
 
+from amane.agent.file_access import AgentFileAccess
 from amane.agent.formatters import format_tool_result
 from amane.agent.memory import TaskMemoryManager
 from amane.agent.models import TaskIntent, TaskStatus
@@ -78,6 +79,7 @@ class DesktopBackendBridge(QObject):
     speech_started = Signal(str, float, bool)  # (english_subtitles, duration_s, is_translation)
     speech_chunk_updated = Signal(str)  # (current_chunk)
     speech_finished = Signal()
+    speech_clock_started = Signal()
     task_progress = Signal(int, str)  # (step_idx, message)
     authorization_requested = Signal(str, dict)  # (prompt_text, context_dict)
     error_occurred = Signal(str)
@@ -177,6 +179,7 @@ class DesktopBackendBridge(QObject):
         tool_reg = create_default_tool_registry(
             search_provider=self.search_provider,
             career_repository=self.career_repo,
+            file_access=AgentFileAccess(self.settings.agent_file_roots),
         )
         self.agent_orchestrator: AgentOrchestrator = agent_orchestrator or AgentOrchestrator(
             provider=self.provider,
@@ -211,6 +214,8 @@ class DesktopBackendBridge(QObject):
         # Threading executor and control flags
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="AmaneDesktopWorker")
         self._stop_requested = threading.Event()
+        self._speech_cancelled = threading.Event()
+        self._speech_preview = False
         self._is_recording = False
         self._is_generating = False
         self._is_speaking = False
@@ -317,6 +322,7 @@ class DesktopBackendBridge(QObject):
         clean_prompt = prompt.strip()
         if not clean_prompt:
             return
+        self._speech_cancelled.set()
 
         # Barge-in: immediately cancel active playback before starting new turn
         if self.is_speaking:
@@ -532,7 +538,31 @@ class DesktopBackendBridge(QObject):
             if not self._is_speaking and not has_error:
                 self.state_changed.emit(CharacterState.IDLE)
 
-    def _handle_spoken_response_if_applicable(self, response_text: str) -> None:
+    def preview_speech(self, language: str) -> bool:
+        """Speak a fixed local example using the normal speech and subtitle path."""
+        fixtures = {
+            "en": ("Hello. I am Amane. This is an English speech preview.", None),
+            "ja": ("こんにちは。アマネです。日本語の音声テストです。",
+                   "Hello. I'm Amane. This is a Japanese speech preview."),
+        }
+        if (language not in fixtures or self._speech_preview or self._is_generating
+                or self.is_speaking or self._is_recording):
+            return False
+        self._stop_requested.clear()
+        self._speech_preview = True
+        text, subtitles = fixtures[language]
+
+        def speak():
+            try:
+                self._handle_spoken_response_if_applicable(text, language=language, subtitles=subtitles)
+            finally:
+                self._speech_preview = False
+
+        threading.Thread(target=speak, name="AmaneSpeechPreview", daemon=True).start()
+        return True
+
+    def _handle_spoken_response_if_applicable(self, response_text: str, *,
+                                              language=None, subtitles=None) -> None:
         """Handle automatic speech synthesis and synchronized English subtitles for every response."""
         if self._stop_requested.is_set():
             return
@@ -540,14 +570,18 @@ class DesktopBackendBridge(QObject):
         clean_text = (response_text or "").strip()
         if not clean_text:
             return
+        self._speech_cancelled.set()
+        request = self._speech_cancelled = threading.Event()
 
-        mode = getattr(self.companion_settings, "conversation_mode", "en")
+        mode = language or getattr(self.companion_settings, "conversation_mode", "en")
 
         if mode == "ja":
             # Japanese mode: VOICEVOX synthesis; subtitles are natural English translation
             is_japanese = is_synthesizable_by_voicevox(clean_text)
             if is_japanese:
-                en_subtitles = translate_japanese_to_english(clean_text, provider=self.provider)
+                en_subtitles = subtitles if subtitles is not None else translate_japanese_to_english(
+                    clean_text, provider=self.provider
+                )
                 is_translation = True
             else:
                 en_subtitles = clean_text
@@ -599,7 +633,7 @@ class DesktopBackendBridge(QObject):
             sample_rate = synth_result.sample_rate
             duration = synth_result.duration_seconds or 3.0
 
-        if self._stop_requested.is_set():
+        if self._stop_requested.is_set() or request.is_set():
             return
 
         # Audio Playback & Subtitle Synchronization
@@ -608,16 +642,18 @@ class DesktopBackendBridge(QObject):
         self.speech_started.emit(en_subtitles, duration, is_translation)
 
         try:
-            self.audio_output.play(
-                audio_data=audio_data,
-                sample_rate=sample_rate,
-                blocking=False,
-            )
+            if issubclass(type(self.audio_output), AudioOutput):
+                self.audio_output.play_speech(audio_data, sample_rate, cancelled=request)
+                self.speech_clock_started.emit()
+            else:
+                self.audio_output.play(audio_data=audio_data, sample_rate=sample_rate, blocking=False)
 
             # Monitor playback completion or interruption
             start_t = time.perf_counter()
             max_wait = duration + 5.0
             while self.audio_output.is_playing:
+                if request.is_set():
+                    break
                 if self._stop_requested.is_set():
                     self.audio_output.stop()
                     break
@@ -630,9 +666,10 @@ class DesktopBackendBridge(QObject):
             logger.warning("Audio playback error: %s", exc)
             self.error_occurred.emit(f"Audio playback error: {exc}")
         finally:
-            self._is_speaking = False
-            self.speech_finished.emit()
-            self.state_changed.emit(CharacterState.IDLE)
+            if self._speech_cancelled is request and not request.is_set():
+                self._is_speaking = False
+                self.speech_finished.emit()
+                self.state_changed.emit(CharacterState.IDLE)
 
     # -------------------------------------------------------------------------
     # Voice Turn Execution (Push-to-Talk)
@@ -643,6 +680,7 @@ class DesktopBackendBridge(QObject):
         if self._is_recording:
             logger.warning("Recording already in progress; ignoring start request.")
             return
+        self._speech_cancelled.set()
 
         # Stop active playback immediately on push-to-talk and reset stop flag
         if self.is_speaking:
@@ -755,6 +793,7 @@ class DesktopBackendBridge(QObject):
         """Immediately interrupt active speech, generation, or recording."""
         logger.info("Stop requested by user.")
         self._stop_requested.set()
+        self._speech_cancelled.set()
 
         # Stop audio playback immediately
         if self.is_speaking or (self.audio_output and self.audio_output.is_playing):

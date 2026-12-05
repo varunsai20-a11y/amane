@@ -9,6 +9,7 @@ Guarantees that tool outputs cannot be altered, invented, or summarized away by 
 from __future__ import annotations
 
 import json
+from ntpath import basename
 from typing import Any
 
 
@@ -186,9 +187,13 @@ def _format_file_search(
     lines: list[str] = [f"Found Files (Total: {total}):"]
     for idx, item in enumerate(slice_items, start=start + 1):
         if isinstance(item, dict):
-            path = item.get("path", "")
-            size = item.get("size_bytes", 0)
-            lines.append(f"{idx}. {path} ({size} bytes)")
+            path = str(item.get("path") or "")
+            name = item.get("name") or basename(path) or path
+            size = item.get("size_bytes")
+            detail = "Directory" if item.get("is_dir") else (
+                f"{size} bytes" if size is not None else "Size unavailable")
+            location = f" — {path}" if path and path != name else ""
+            lines.append(f"{idx}. {name} ({detail}){location}")
         else:
             lines.append(f"{idx}. {item}")
 

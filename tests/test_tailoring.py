@@ -843,10 +843,18 @@ class TestJobsTailorCLI:
         mock_vault.get_master_cv.return_value = (cv_doc, fictional_master_profile)
         mock_vault.get_cv_document.return_value = (cv_doc, fictional_master_profile)
 
+        provider = MagicMock()
+        provider.generate.return_value = json.dumps({
+            "summary": None,
+            "skills": ["Python", "FastAPI"],
+            "projects": [],
+            "work_experience": [],
+            "internships": [],
+        })
         t_service = CVTailoringService(
             repository=mock_career_repo,
             vault_service=mock_vault,
-            provider=None,
+            provider=provider,
         )
 
         with patch("amane.storage.career_repository.CareerRepository", return_value=mock_career_repo):

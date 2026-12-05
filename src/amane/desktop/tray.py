@@ -77,6 +77,8 @@ class CompanionTrayManager(QObject):
     voice_language_changed = Signal(str)
     reduced_motion_toggled = Signal(bool)
     appearance_dialog_requested = Signal()
+    test_renderer_toggled = Signal(bool)
+    character_renderer_toggled = Signal(bool)
     exit_requested = Signal()
 
     def __init__(
@@ -140,6 +142,16 @@ class CompanionTrayManager(QObject):
 
         # 3. Appearance Settings
         appear_act = self._menu.addAction("Appearance Settings...")
+        self.test_renderer_act = self._menu.addAction("Experimental 3D Test Mesh")
+        self.test_renderer_act.setCheckable(True)
+        self.test_renderer_act.triggered.connect(
+            lambda: self.test_renderer_toggled.emit(self.test_renderer_act.isChecked())
+        )
+        self.character_renderer_act = self._menu.addAction("Experimental 3D Character")
+        self.character_renderer_act.setCheckable(True)
+        self.character_renderer_act.triggered.connect(
+            lambda: self.character_renderer_toggled.emit(self.character_renderer_act.isChecked())
+        )
         appear_act.triggered.connect(lambda: self.appearance_dialog_requested.emit())
 
         self._menu.addSeparator()

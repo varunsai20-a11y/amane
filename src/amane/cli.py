@@ -869,10 +869,16 @@ def run_repl(
         except Exception:
             return False
 
+    from amane.agent.file_access import AgentFileAccess
+
+    permissions = PermissionManager(confirmation_callback=_agent_confirm)
     agent_orchestrator = AgentOrchestrator(
         provider=provider,
-        tool_registry=create_default_tool_registry(search_provider=search_provider),
-        permission_manager=PermissionManager(confirmation_callback=_agent_confirm),
+        tool_registry=create_default_tool_registry(
+            search_provider=search_provider,
+            file_access=AgentFileAccess(settings.agent_file_roots, permissions.confirm_file_operation),
+        ),
+        permission_manager=permissions,
         progress_callback=lambda step, msg: print_fn(f"[Task Progress] {msg}"),
         system_prompt=settings.system_prompt,
     )
@@ -1832,10 +1838,15 @@ def main(argv: list[str] | None = None) -> int:
                     except Exception:
                         return False
 
+                from amane.agent.file_access import AgentFileAccess
+
+                permissions = PermissionManager(confirmation_callback=_agent_confirm)
                 agent_orchestrator = AgentOrchestrator(
                     provider=provider,
-                    tool_registry=create_default_tool_registry(),
-                    permission_manager=PermissionManager(confirmation_callback=_agent_confirm),
+                    tool_registry=create_default_tool_registry(
+                        file_access=AgentFileAccess(resolved_settings.agent_file_roots)
+                    ),
+                    permission_manager=permissions,
                     progress_callback=lambda step, msg: print(f"[Task Progress] {msg}"),
                     system_prompt=resolved_settings.system_prompt,
                 )

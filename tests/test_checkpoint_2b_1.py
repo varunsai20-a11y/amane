@@ -130,8 +130,12 @@ def mock_bridge(qapp: QApplication, tmp_path: Path):
         success=True,
     )
 
-    settings = CompanionSettings()
+    settings = CompanionSettings(custom_settings_path=tmp_path / "companion.json")
     settings.voice_language = "auto"
+    settings.conversation_mode = "ja"
+    mock_english = MagicMock()
+    mock_english.is_available.return_value = True
+    mock_english.synthesize.return_value = mock_tts.synthesize.return_value
 
     bridge = DesktopBackendBridge(
         provider=provider,
@@ -140,6 +144,7 @@ def mock_bridge(qapp: QApplication, tmp_path: Path):
         transcription_service=mock_stt,
         synthesis_service=mock_tts,
         audio_output=mock_ao,
+        english_tts=mock_english,
         companion_settings=settings,
     )
     return bridge
@@ -296,12 +301,13 @@ def test_07_japanese_response_generation_conditioning(mock_bridge: DesktopBacken
     last_call = mock_bridge.provider.chat_calls[-1]
     system_prompt = last_call["system"]
 
-    assert "The user addressed you in Japanese" in system_prompt
+    assert "Conversation mode is strictly Japanese" in system_prompt
     assert "MUST respond naturally in Japanese" in system_prompt
 
 
 def test_08_english_response_generation_conditioning(mock_bridge: DesktopBackendBridge):
     """8. English prompt conditions LLM system prompt to respond naturally in English."""
+    mock_bridge.set_conversation_mode("en")
     mock_bridge.provider.responses = ["I am doing great, thank you!"]
 
     mock_bridge.submit_text_prompt("Hello Amane, how are you?")
@@ -310,8 +316,8 @@ def test_08_english_response_generation_conditioning(mock_bridge: DesktopBackend
     last_call = mock_bridge.provider.chat_calls[-1]
     system_prompt = last_call["system"]
 
-    assert "The user addressed you in English" in system_prompt
-    assert "MUST respond naturally in Japanese" not in system_prompt
+    assert "Conversation mode is strictly English" in system_prompt
+    assert "MUST respond naturally in English" in system_prompt
 
 
 def test_09_japanese_to_english_subtitle_translation(mock_bridge: DesktopBackendBridge):
@@ -334,6 +340,7 @@ def test_09_japanese_to_english_subtitle_translation(mock_bridge: DesktopBackend
 
 def test_10_english_subtitle_preservation_without_redundant_translation(mock_bridge: DesktopBackendBridge):
     """10. English response is displayed directly as subtitle without redundant translation."""
+    mock_bridge.set_conversation_mode("en")
     mock_bridge.provider.responses = ["Hello, I am Amane."]
 
     subtitles = []
@@ -345,6 +352,8 @@ def test_10_english_subtitle_preservation_without_redundant_translation(mock_bri
     text, is_translation = subtitles[0]
     assert is_translation is False
     assert text == "Hello, I am Amane."
+    mock_bridge.english_tts.synthesize.assert_called_once_with(text)
+    mock_bridge.synthesis_service.synthesize.assert_not_called()
     # Provider generate was NOT called for English subtitle translation
     assert len(mock_bridge.provider.generate_calls) == 0
 
@@ -419,7 +428,7 @@ def test_13_audio_playback_failure_handling(mock_bridge: DesktopBackendBridge):
 def test_14_stop_during_playback_barge_in(mock_bridge: DesktopBackendBridge):
     """14. Stop button immediately interrupts ongoing playback and resets state to IDLE."""
     mock_bridge.provider.responses = ["長い長いお話をはじめます...", "Starting long story..."]
-    mock_bridge.audio_output.is_playing = True
+    mock_bridge.audio_output.play.side_effect = lambda **_kwargs: setattr(mock_bridge.audio_output, "is_playing", True)
 
     mock_bridge.submit_text_prompt("話して")
     assert wait_until(lambda: mock_bridge.is_speaking)
@@ -505,8 +514,10 @@ def test_18_consecutive_japanese_and_english_voice_interactions(mock_bridge: Des
     mock_bridge.stop_voice_recording()
 
     assert wait_until(lambda: ("assistant", "はい、天音です。") in assistant_msgs)
+    assert wait_until(lambda: not mock_bridge.is_generating)
 
     # Turn 2: English
+    mock_bridge.set_conversation_mode("en")
     mock_bridge.transcription_service.transcribe_audio.return_value = TranscriptionResult(
         text="Can you speak in English too?", language="en", success=True
     )
@@ -522,10 +533,11 @@ def test_18_consecutive_japanese_and_english_voice_interactions(mock_bridge: Des
 # UI Components Synchronization Tests
 # =============================================================================
 
-def test_ui_language_button_and_tray_synchronization(qapp: QApplication):
+def test_ui_language_button_and_tray_synchronization(qapp: QApplication, tmp_path: Path):
     """Test overlay language button cycling, tray sync, and persistence."""
-    settings = CompanionSettings()
+    settings = CompanionSettings(custom_settings_path=tmp_path / "companion.json")
     settings.voice_language = "auto"
+    settings.conversation_mode = "en"
 
     overlay = InteractionOverlay()
     tray = CompanionTrayManager(settings)
@@ -537,24 +549,21 @@ def test_ui_language_button_and_tray_synchronization(qapp: QApplication):
     wm.tray = tray
     wm._connect_signals()
 
-    # Initial state is auto
-    assert overlay.lang_btn.text() == "🌐 Auto"
+    assert overlay.lang_btn.text() == "🇺🇸 EN"
 
     # Click language button to cycle to 'ja'
     overlay.lang_btn.click()
     assert overlay.lang_btn.text() == "🇯🇵 JA"
+    assert settings.conversation_mode == "ja"
     assert settings.voice_language == "ja"
     assert tray._lang_actions["ja"].isChecked()
-    assert not tray._lang_actions["auto"].isChecked()
+    assert not tray._lang_actions["en"].isChecked()
 
     # Click language button to cycle to 'en'
     overlay.lang_btn.click()
     assert overlay.lang_btn.text() == "🇺🇸 EN"
-    assert settings.voice_language == "en"
+    assert settings.conversation_mode == "en"
     assert tray._lang_actions["en"].isChecked()
-
-    # Click language button to cycle back to 'auto'
-    overlay.lang_btn.click()
-    assert overlay.lang_btn.text() == "🌐 Auto"
-    assert settings.voice_language == "auto"
-    assert tray._lang_actions["auto"].isChecked()
+    assert not tray._lang_actions["ja"].isChecked()
+    assert settings.voice_language == "en"
+    wm.shortcuts.unregister()

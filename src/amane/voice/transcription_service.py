@@ -122,6 +122,7 @@ class AudioTranscriptionService:
             "model_available": model_ok,
             "model_path": str(model_path),
             "language": self.language,
+            "cpu_threads": self.cpu_threads,
         }
 
     def transcribe_audio(

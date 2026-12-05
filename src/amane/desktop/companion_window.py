@@ -54,6 +54,7 @@ class CompanionWindow(QWidget):
         super().__init__(parent)
         self.setObjectName("companionWindow")
         self._settings = settings
+        self.renderer_menu_actions: tuple[QAction, ...] = ()
         self._current_palette: ThemePalette = DARK_PALETTE
 
         # Window flags: Frameless, transparent, always-on-top, tool window (avoids taskbar clutter)
@@ -101,13 +102,14 @@ class CompanionWindow(QWidget):
         self._settings.reduced_motion = reduced
         self.renderer.set_reduced_motion(reduced)
 
-    def set_renderer(self, new_renderer: BaseCharacterRenderer) -> None:
+    def set_renderer(self, new_renderer: BaseCharacterRenderer, *, keep_previous: bool = False) -> None:
         """Hot-swap the active character renderer in real-time."""
         current_state = self.renderer.current_state
 
         self._layout.removeWidget(self.renderer)
-        self.renderer.setParent(None)
-        self.renderer.deleteLater()
+        self.renderer.hide()
+        if not keep_previous:
+            self.renderer.deleteLater()
 
         self.renderer = new_renderer
         self.renderer.setParent(self)
@@ -182,6 +184,13 @@ class CompanionWindow(QWidget):
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
         """Display companion control menu on right-click."""
+        menu = self._create_context_menu()
+        try:
+            menu.exec(event.globalPos())
+        finally:
+            menu.deleteLater()
+
+    def _create_context_menu(self) -> QMenu:
         menu = QMenu(self)
         menu.setStyleSheet("""
             QMenu {
@@ -238,6 +247,17 @@ class CompanionWindow(QWidget):
         appear_act = menu.addAction("Appearance Settings...")
         appear_act.triggered.connect(self.appearance_dialog_requested.emit)
 
+        if self.renderer_menu_actions:
+            renderer_menu = menu.addMenu("Renderer")
+            for source in self.renderer_menu_actions:
+                action = renderer_menu.addAction(source.text())
+                action.setCheckable(True)
+                action.setChecked(source.isChecked())
+                source.toggled.connect(action.setChecked)
+                action.triggered.connect(source.trigger)
+                action.triggered.connect(lambda _checked, source=source, action=action:
+                                         action.setChecked(source.isChecked()))
+
         menu.addSeparator()
 
         # 6. Assistant overlay toggle
@@ -254,4 +274,4 @@ class CompanionWindow(QWidget):
         exit_act = menu.addAction("Exit Amane")
         exit_act.triggered.connect(self.exit_requested.emit)
 
-        menu.exec(event.globalPos())
+        return menu

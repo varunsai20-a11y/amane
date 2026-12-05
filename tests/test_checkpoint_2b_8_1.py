@@ -37,10 +37,8 @@ from amane.agent.orchestrator import AgentOrchestrator
 from amane.agent.permissions import PermissionManager
 from amane.agent.planner import TaskPlanner
 from amane.agent.tools import ToolRegistry, create_default_tool_registry
-from amane.storage.career_repository import CareerRepository, JobNotFoundError
-from amane.storage.db import connect_db
-from amane.vault.encryption import WindowsDPAPIEncryptionService
-from amane.vault.service import CVVaultService
+from amane.storage.career_repository import JobNotFoundError
+from tests.fixtures.career_fixtures import career_repo
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -49,13 +47,6 @@ def qapp():
     if app is None:
         app = QApplication([])
     yield app
-
-
-@pytest.fixture
-def career_repo():
-    conn = connect_db()
-    enc = WindowsDPAPIEncryptionService()
-    return CareerRepository(conn, encryption_service=enc)
 
 
 # -----------------------------------------------------------------------------

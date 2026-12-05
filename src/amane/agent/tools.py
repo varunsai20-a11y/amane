@@ -15,12 +15,12 @@ import ctypes
 from ctypes import wintypes
 import json
 import os
-from pathlib import Path
 import platform
 import sys
 import time
 from typing import Any
 
+from amane.agent.file_access import AgentFileAccess
 from amane.agent.permissions import ToolCategory
 
 
@@ -177,7 +177,12 @@ class WebSearchTool(BaseTool):
         ]
 
 
-class ReadFileTool(BaseTool):
+class FileTool(BaseTool):
+    def __init__(self, file_access: AgentFileAccess | None = None) -> None:
+        self.file_access = file_access or AgentFileAccess()
+
+
+class ReadFileTool(FileTool):
     """Safely reads the contents of a local file."""
 
     name = "read_file"
@@ -192,18 +197,10 @@ class ReadFileTool(BaseTool):
     }
 
     def execute(self, arguments: dict[str, Any]) -> str:
-        path = Path(arguments["file_path"]).resolve()
-        if not path.exists():
-            raise ToolError(f"File '{path}' does not exist.")
-        if not path.is_file():
-            raise ToolError(f"Path '{path}' is not a regular file.")
-        try:
-            return path.read_text(encoding="utf-8", errors="replace")
-        except Exception as exc:
-            raise ToolError(f"Could not read file '{path}': {exc}")
+        return self.file_access.file(arguments["file_path"])
 
 
-class ListDirectoryTool(BaseTool):
+class ListDirectoryTool(FileTool):
     """Lists files and directories in a given path."""
 
     name = "list_directory"
@@ -218,25 +215,7 @@ class ListDirectoryTool(BaseTool):
     }
 
     def execute(self, arguments: dict[str, Any]) -> list[dict[str, Any]]:
-        target_dir = Path(arguments.get("directory_path", ".")).resolve()
-        if not target_dir.exists():
-            raise ToolError(f"Directory '{target_dir}' does not exist.")
-        if not target_dir.is_dir():
-            raise ToolError(f"Path '{target_dir}' is not a directory.")
-
-        entries: list[dict[str, Any]] = []
-        try:
-            for item in sorted(target_dir.iterdir()):
-                entries.append(
-                    {
-                        "name": item.name,
-                        "is_dir": item.is_dir(),
-                        "size_bytes": item.stat().st_size if item.is_file() else None,
-                    }
-                )
-        except Exception as exc:
-            raise ToolError(f"Could not list directory '{target_dir}': {exc}")
-        return entries
+        return self.file_access.listing(arguments.get("directory_path", "."))
 
 
 class _FILETIME(ctypes.Structure):
@@ -336,7 +315,7 @@ class GetSystemInfoTool(BaseTool):
         return info
 
 
-class WriteDraftFileTool(BaseTool):
+class WriteDraftFileTool(FileTool):
     """Write content to a draft file on the local filesystem (Category B: Reversible Local)."""
 
     name = "write_draft_file"
@@ -352,13 +331,10 @@ class WriteDraftFileTool(BaseTool):
     }
 
     def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        dest = Path(arguments["file_path"]).resolve()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(arguments["content"], encoding="utf-8")
-        return {"status": "SUCCESS", "file_path": str(dest), "bytes_written": len(arguments["content"])}
+        return self.file_access.file(arguments["file_path"], content=arguments["content"])
 
 
-class CreateDirectoryTool(BaseTool):
+class CreateDirectoryTool(FileTool):
     """Create a local folder (Category B: Reversible Local)."""
 
     name = "create_directory"
@@ -373,15 +349,14 @@ class CreateDirectoryTool(BaseTool):
     }
 
     def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        d_path = Path(arguments["directory_path"]).resolve()
-        d_path.mkdir(parents=True, exist_ok=True)
-        return {"status": "SUCCESS", "directory_path": str(d_path)}
+        return self.file_access.mkdir(arguments["directory_path"])
 
 
 def create_default_tool_registry(
     search_provider: Any = None,
     career_repository: Any = None,
     matching_service: Any = None,
+    file_access: AgentFileAccess | None = None,
 ) -> ToolRegistry:
     """Factory creating and populating the standard ToolRegistry with all capabilities."""
     from amane.agent.windows_tools import (
@@ -409,16 +384,17 @@ def create_default_tool_registry(
 
     registry = ToolRegistry()
     registry.register(WebSearchTool(search_provider=search_provider))
-    registry.register(ReadFileTool())
-    registry.register(ListDirectoryTool())
+    file_access = file_access or AgentFileAccess()
+    registry.register(ReadFileTool(file_access))
+    registry.register(ListDirectoryTool(file_access))
     registry.register(GetSystemInfoTool())
-    registry.register(WriteDraftFileTool())
-    registry.register(CreateDirectoryTool())
+    registry.register(WriteDraftFileTool(file_access))
+    registry.register(CreateDirectoryTool(file_access))
     registry.register(ProcessListTool())
     registry.register(AppDiscoveryTool())
-    registry.register(FileSearchTool())
+    registry.register(FileSearchTool(file_access))
     registry.register(LaunchApplicationTool())
-    registry.register(DeleteFileTool())
+    registry.register(DeleteFileTool(file_access))
     registry.register(GetSystemTimeTool())
     registry.register(GetBatteryStatusTool())
     registry.register(GetDiskInfoTool())

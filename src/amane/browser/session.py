@@ -410,11 +410,10 @@ class ContainedBrowserSession:
 
         # 5. Bounded Polling for DevToolsActivePort
         active_port_file = os.path.join(self.temp_profile_dir, "DevToolsActivePort")
-        poll_start = time.time()
-        timeout = 10.0
+        deadline = time.monotonic() + 10.0
         cdp_port = None
 
-        while time.time() - poll_start < timeout:
+        while time.monotonic() < deadline:
             if os.path.exists(active_port_file):
                 try:
                     with open(active_port_file, "r", encoding="utf-8") as f:
@@ -424,6 +423,14 @@ class ContainedBrowserSession:
                         break
                 except (OSError, ValueError):
                     pass
+            if WaitForSingleObject(self.proc_info.hProcess, 0) == 0:
+                exit_code = wintypes.DWORD()
+                if not GetExitCodeProcess(self.proc_info.hProcess, ctypes.byref(exit_code)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                raise RuntimeError(
+                    f"{self.browser_name} exited before creating DevToolsActivePort "
+                    f"(Windows exit code 0x{exit_code.value:08X})."
+                )
             await asyncio.sleep(0.2)
 
         if not cdp_port:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -30,6 +31,16 @@ SUPPORTED_CONVERSATION_MODES: dict[str, str] = {
     "en": "English",
     "ja": "Japanese (日本語)",
 }
+
+
+def animation_preferences(value: Any = None) -> dict[str, bool | float]:
+    data = value if isinstance(value, dict) else {}
+    flags = {key: data[key] if type(data.get(key)) is bool else True
+             for key in ("idle", "blink", "expressions", "gestures")}
+    intensity = data.get("intensity", 0.7)
+    if type(intensity) not in (float, int) or not 0 <= intensity <= 1 or not math.isfinite(intensity):
+        intensity = 0.7
+    return {**flags, "intensity": float(intensity)}
 
 
 def get_default_settings_path() -> Path:
@@ -58,6 +69,10 @@ class CompanionSettings:
     overlay_height: int = 440
     always_on_top: bool = True
     active_avatar_id: str | None = None  # None indicates default procedural placeholder
+    default_character_id: str | None = None  # Optional managed VRM at startup
+    animation: dict[str, bool | float] = field(default_factory=animation_preferences)
+    lip_sync: bool = True
+    mouth_intensity: float = 0.85
     voice_language: str = "auto"  # "auto", "ja", "en"
     conversation_mode: str = "en"  # "en", "ja"
     custom_settings_path: Path | None = field(default=None, repr=False)
@@ -99,6 +114,10 @@ class CompanionSettings:
                 overlay_height=int(data.get("overlay_height", 440)),
                 always_on_top=bool(data.get("always_on_top", True)),
                 active_avatar_id=data.get("active_avatar_id"),
+                default_character_id=data.get("default_character_id"),
+                animation=animation_preferences(data.get("animation")),
+                lip_sync=data.get("lip_sync") is not False,
+                mouth_intensity=animation_preferences({"intensity": data.get("mouth_intensity", 0.85)})["intensity"],
                 voice_language=voice_lang,
                 conversation_mode=conv_mode,
                 custom_settings_path=settings_path,
@@ -113,6 +132,12 @@ class CompanionSettings:
         path.parent.mkdir(parents=True, exist_ok=True)
         data = asdict(self)
         data.pop("custom_settings_path", None)
+        if data["animation"] == animation_preferences():
+            data.pop("animation")
+        if data["lip_sync"] is True:
+            data.pop("lip_sync")
+        if data["mouth_intensity"] == 0.85:
+            data.pop("mouth_intensity")
 
         tmp_path = path.with_suffix(".tmp")
         try:

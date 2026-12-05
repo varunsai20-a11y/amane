@@ -37,16 +37,8 @@ from amane.agent.models import StepResult, StepStatus, TaskIntent, TaskPlan, Tas
 from amane.agent.permissions import PermissionManager
 from amane.agent.planner import TaskPlanner
 from amane.agent.tools import BaseTool, ToolCategory, ToolRegistry, ToolValidationError, create_default_tool_registry
-from amane.storage.career_repository import CareerRepository, JobNotFoundError
-from amane.storage.db import connect_db
-from amane.vault.encryption import WindowsDPAPIEncryptionService
-
-
-@pytest.fixture
-def career_repo():
-    conn = connect_db()
-    enc = WindowsDPAPIEncryptionService()
-    return CareerRepository(conn, encryption_service=enc)
+from amane.storage.career_repository import JobNotFoundError
+from tests.fixtures.career_fixtures import career_repo
 
 
 @pytest.fixture
@@ -564,6 +556,14 @@ def test_15_relevance_and_eligibility_preserved(career_repo):
 
 def test_16_full_career_workflow_preserves_constraints(career_repo, executor):
     """Format tool result for zero-qualifying scenario provides honest, transparent output."""
+    career_repo.create_job_posting(
+        title="Senior Python Backend Developer",
+        location="Hyderabad, India",
+        role_type="experienced",
+        description="Senior backend developer. Requires six years of professional experience.",
+        source_platform="test",
+        source_url="https://example.com/jobs/senior-hyderabad",
+    )
     search_tool = JobSearchTool(repository=career_repo)
     results = search_tool.execute({"query": "entry-level Python backend developer in Hyderabad", "limit": 5})
 

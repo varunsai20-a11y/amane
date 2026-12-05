@@ -123,6 +123,7 @@ class TestStructuredFormatting:
         assert total == 2
         assert "1. README.md (1024 bytes)" in text
         assert "2. docs (Directory)" in text
+        assert "C:\\Project\\README.md" in text and "C:\\Project\\docs" in text
 
     def test_system_info_formatting(self) -> None:
         sys_data = {
@@ -135,10 +136,9 @@ class TestStructuredFormatting:
         }
         text, total, displayed = format_tool_result("get_system_info", sys_data)
         assert total == 1
-        assert "Windows System Information:" in text
+        assert text.splitlines()[0] == "Windows System Specifications:"
         assert "Operating System: Windows 11 Pro" in text
-        assert "Total RAM: 32.0 GB" in text
-        assert "Memory Utilization: 42%" in text
+        assert "- Memory: 13.5 GB used / 32.0 GB total (18.5 GB available, 42% used)" in text
 
     def test_empty_dataset_handling(self) -> None:
         text, total, displayed = format_tool_result("app_discovery", [])

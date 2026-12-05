@@ -78,6 +78,7 @@ class Settings:
     unload_on_exit: bool = DEFAULT_UNLOAD_ON_EXIT
     tavily_api_key: str | None = field(default=DEFAULT_TAVILY_API_KEY, repr=False)
     endless_search_key: str | None = field(default=DEFAULT_ENDLESS_SEARCH_KEY, repr=False)
+    agent_file_roots: tuple[str, ...] = ()
     search_timeout_seconds: float = DEFAULT_SEARCH_TIMEOUT_SECONDS
     max_search_results: int = DEFAULT_MAX_SEARCH_RESULTS
 
@@ -186,7 +187,7 @@ class Settings:
             - AMANE_VOICE_INPUT_DEVICE: Audio input device ID or name prefix.
             - AMANE_VOICE_OUTPUT_DEVICE: Audio output device ID or name prefix.
             - AMANE_VOICE_STT_ENABLED: Enable or disable STT transcription (default: true).
-            - AMANE_VOICE_STT_MODEL: whisper.cpp model identifier (default: ggml-large-v3-turbo-q5_0).
+            - AMANE_VOICE_STT_MODEL: whisper.cpp model identifier (default: ggml-base).
             - AMANE_VOICE_STT_MODEL_DIR: Custom directory storing whisper.cpp models.
             - AMANE_VOICE_STT_LANGUAGE: Spoken language code (default: auto).
             - AMANE_VOICE_STT_CPU_THREADS: CPU thread count for STT inference (default: 6).
@@ -734,6 +735,7 @@ class Settings:
             unload_on_exit=unload_on_exit,
             tavily_api_key=tavily_api_key,
             endless_search_key=endless_search_key,
+            agent_file_roots=tuple(root.strip() for root in os.environ.get("AMANE_AGENT_FILE_ROOTS", "").split(";") if root.strip()),
             search_timeout_seconds=search_timeout_seconds,
             max_search_results=max_search_results,
             voice_enabled=voice_enabled,

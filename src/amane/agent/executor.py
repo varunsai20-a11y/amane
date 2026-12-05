@@ -20,6 +20,7 @@ from amane.agent.models import (
     TaskStatus,
     TaskStep,
 )
+from amane.agent.file_access import FileAccessError
 from amane.agent.permissions import PermissionDeniedError, PermissionManager
 from amane.agent.tools import ToolError, ToolRegistry, ToolValidationError
 from amane.storage.career_repository import JobNotFoundError
@@ -520,6 +521,8 @@ class TaskExecutor:
 
     def _is_non_retryable(self, exc: Exception) -> bool:
         """Determine if an execution error is deterministic and non-retryable."""
+        if isinstance(exc, FileAccessError):
+            return True
         if isinstance(exc, (JobNotFoundError, ToolValidationError, PermissionDeniedError, FileNotFoundError)):
             return True
 

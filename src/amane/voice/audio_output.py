@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import threading
 import time
+import logging
 from typing import Any
 import numpy as np
 import sounddevice as sd
@@ -19,6 +20,9 @@ from amane.voice.audio_format import (
     validate_sample_rate,
 )
 from amane.voice.device_manager import AudioDeviceError, AudioDeviceManager
+from amane.voice.speech_animation import SpeechPlayback, analyze_energy
+
+logger = logging.getLogger(__name__)
 
 
 class AudioOutputError(Exception):
@@ -43,6 +47,73 @@ class AudioOutput:
         self._is_playing = False
         self._stop_event = threading.Event()
         self._playback_thread: threading.Thread | None = None
+        self._speech: SpeechPlayback | None = None
+
+    @property
+    def speech_position(self):
+        speech = self._speech
+        return speech.position() if speech is not None else None
+
+    def play_speech(self, audio_data: np.ndarray, sample_rate: int, *, cancelled=None) -> None:
+        """Play desktop speech with callback timing. Analysis runs on the caller's speech worker."""
+        validate_sample_rate(sample_rate)
+        mono = ensure_float32(audio_data)
+        if mono.ndim != 1:
+            mono = ensure_mono(mono)
+        if not mono.size:
+            return
+        frames, levels = analyze_energy(mono, sample_rate)
+        if cancelled is not None and cancelled.is_set():
+            return
+        self.stop()
+        device = self._device_manager.resolve_output_device(self.device)
+        speech = SpeechPlayback(sample_rate, len(mono), frames, levels)
+        finished = threading.Event()
+        offset = 0
+        latency = 0.03
+
+        def callback(out, count, timing, _status):
+            nonlocal offset
+            if speech.cancelled.is_set():
+                raise self._sd.CallbackAbort
+            end = min(offset + count, len(mono))
+            out.fill(0)
+            out[:end - offset, 0] = mono[offset:end]
+            speech.submit(offset, end, timing, latency)
+            offset = end
+            if end == len(mono):
+                raise self._sd.CallbackStop
+
+        def worker():
+            nonlocal latency
+            try:
+                stream = self._sd.OutputStream(
+                    device=device, samplerate=sample_rate, channels=1, dtype="float32",
+                    callback=callback, finished_callback=finished.set,
+                )
+                latency = max(0, min(2, float(stream.latency)))
+                with stream:
+                    while not finished.wait(0.01):
+                        if speech.cancelled.is_set():
+                            stream.abort()
+                            break
+                        if not stream.active:
+                            break
+            except Exception:
+                logger.exception("Desktop speech output failed")
+            finally:
+                with self._lock:
+                    if self._speech is speech:
+                        self._speech = None
+                        self._is_playing = False
+
+        with self._lock:
+            if cancelled is not None and cancelled.is_set():
+                return
+            self._speech = speech
+            self._is_playing = True
+            self._playback_thread = threading.Thread(target=worker, name="AmaneSpeechPlayback", daemon=True)
+            self._playback_thread.start()
 
     @property
     def is_playing(self) -> bool:
@@ -121,6 +192,9 @@ class AudioOutput:
     def stop(self) -> None:
         """Immediately stop active audio playback (idempotent)."""
         with self._lock:
+            if self._speech is not None:
+                self._speech.cancelled.set()
+                self._speech = None
             self._stop_event.set()
             try:
                 self._sd.stop()

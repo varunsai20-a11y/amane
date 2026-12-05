@@ -147,6 +147,12 @@ Configuration can be provided via CLI flags or environment variables:
 
 ## 6. Privacy & Security Guarantees
 
+Set `AMANE_AGENT_FILE_ROOTS` to a semicolon-separated list of absolute local
+directories you explicitly approve for agent file tools. The list is empty by
+default. Drafts require an existing parent directory and a new filename.
+The text CLI can ask for one-time read or draft access to an exact file.
+Desktop and voice-only requests outside the configured roots are rejected.
+
 1. **Local-First Processing:** All conversations, agent executions, audio processing, and CV vault data remain strictly on your local machine in SQLite (`%LOCALAPPDATA%\Amane\amane.db`).
 2. **Audio Privacy:** Audio buffers are processed purely in-memory. Zero raw audio recordings are written to disk.
 3. **Fail-Closed Authorization:** Consequential actions (such as file modifications or external commands) are gated behind explicit user confirmation.

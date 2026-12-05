@@ -95,6 +95,8 @@ class MockProvider(LLMProvider):
 @pytest.fixture
 def mock_bridge(qapp: QApplication, tmp_path: Path):
     """Fixture providing a DesktopBackendBridge with mockable components."""
+    from amane.desktop.settings import CompanionSettings
+
     conn = connect_db(":memory:", check_same_thread=False)
     repo = ConversationRepository(conn, own_connection=False)
     provider = MockProvider(["Amane response: How can I help?"])
@@ -136,6 +138,7 @@ def mock_bridge(qapp: QApplication, tmp_path: Path):
         transcription_service=mock_stt,
         synthesis_service=mock_tts,
         audio_output=mock_ao,
+        companion_settings=CompanionSettings(custom_settings_path=tmp_path / "companion.json"),
     )
     return bridge
 
@@ -164,6 +167,9 @@ class TestTextConversationIntegration:
         # 1. Received assistant message
         assert ("assistant", "Hello! I am ready.") in messages_received
         # 2. State transitioned through THINKING to IDLE
+        # The response signal arrives before optional speech and the worker's
+        # finally block. Wait for the actual terminal state signal.
+        assert wait_until(lambda: bool(states_received) and states_received[-1] == CharacterState.IDLE)
         assert CharacterState.THINKING in states_received
         assert states_received[-1] == CharacterState.IDLE
         # 3. Persisted in conversation repository
@@ -311,6 +317,7 @@ class TestSpeechSynthesisIntegration:
     def test_japanese_response_triggers_voicevox_and_speaking_state(
         self, mock_bridge: DesktopBackendBridge
     ):
+        mock_bridge.set_conversation_mode("ja")
         mock_bridge.provider.responses = [
             "こんにちは！何かお手伝いしましょうか？",  # Japanese LLM response
             "Hello! May I help you with something?",  # English subtitle translation

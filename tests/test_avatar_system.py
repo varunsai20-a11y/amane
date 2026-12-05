@@ -461,11 +461,29 @@ class TestCompanionWindowAndWindowManagerIntegration:
         wm = WindowManager(settings=settings, avatar_manager=manager)
         assert wm.companion.renderer.is_original_image is True
         assert wm.settings.active_avatar_id == profile.profile_id
+        artwork = Path(profile.asset_path)
+        original_bytes = artwork.read_bytes()
 
         # Switch back to procedural default
         wm.avatar_manager.restore_default_avatar()
         assert wm.companion.renderer.is_placeholder is True
         assert wm.settings.active_avatar_id is None
+
+        for _ in range(2):
+            manager.set_active_profile(profile.profile_id)
+            assert wm.companion.renderer.is_original_image is True
+            assert CompanionSettings.load(settings_file).active_avatar_id == profile.profile_id
+            manager.restore_default_avatar()
+            assert wm.companion.renderer.is_placeholder is True
+            assert CompanionSettings.load(settings_file).active_avatar_id is None
+
+        restarted_manager = AvatarManager(
+            library=AvatarLibrary(library_path=lib_file, storage_dir=store_dir),
+            importer=AvatarImporter(storage_dir=store_dir),
+        )
+        assert restarted_manager.get_active_profile() is None
+        assert restarted_manager.library.get_profile(profile.profile_id) is not None
+        assert artwork.read_bytes() == original_bytes
 
         # Clean shutdown
         wm.shortcuts.unregister()

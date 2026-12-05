@@ -21,8 +21,15 @@ python-docx = ">=1.2.0,<2"
 reportlab = ">=5.1.0,<6"
 playwright-python = ">=1.65.0,<2"
 python-sounddevice = ">=0.5.6,<0.6"
-"whisper.cpp" = ">=1.9.3,<2"
-pip = ">=26.2.2,<27"
+
+"whisper.cpp" = { version = "==1.9.3", build = "h97f4ef8_0" }
+
+[tool.pixi.pypi-dependencies]
+pyside6 = "==6.12.0"
+pyside6-webengine = "==6.12.0.140"
+sherpa-onnx = "==2.0.1"
+onnxruntime = "==1.31.1"
+voicevox-core = { url = "https://github.com/VOICEVOX/voicevox_core/releases/download/0.17.1/voicevox_core-0.17.1-cp310-abi3-win_amd64.whl" }
 
 [tool.pixi.activation.env]
 PYTHONPATH = "src"
@@ -36,6 +43,7 @@ default = { features = ["test"], solve-group = "default" }
 
 [tool.pixi.tasks]
 start = "python -m amane"
+companion = "python -m amane.desktop.launcher"
 test = "pytest -v -m \"not integration\""
 test-all = "pytest -v"
 test-integration = "pytest -v -m \"integration\""

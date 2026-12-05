@@ -36,7 +36,7 @@ from typing import Any
 import httpx
 
 from amane.agent.permissions import ToolCategory
-from amane.agent.tools import BaseTool, ToolError, ToolValidationError
+from amane.agent.tools import BaseTool, FileTool, ToolError, ToolValidationError
 
 
 def sanitize_app_filter(filter_q: str | None) -> str | None:
@@ -239,7 +239,7 @@ class AppDiscoveryTool(BaseTool):
         return apps
 
 
-class FileSearchTool(BaseTool):
+class FileSearchTool(FileTool):
     """Search files by pattern within a directory."""
 
     name = "file_search"
@@ -256,31 +256,9 @@ class FileSearchTool(BaseTool):
     }
 
     def execute(self, arguments: dict[str, Any]) -> list[dict[str, Any]]:
-        pattern = arguments["pattern"]
-        dir_path = Path(arguments.get("directory", ".")).resolve()
-        max_results = arguments.get("max_results", 20)
-
-        if not dir_path.is_dir():
-            raise ToolError(f"Directory '{dir_path}' does not exist.")
-
-        results: list[dict[str, Any]] = []
-        try:
-            for item in dir_path.rglob(pattern):
-                # Skip hidden / virtual environments
-                if ".pixi" in item.parts or ".git" in item.parts or "__pycache__" in item.parts:
-                    continue
-                results.append({
-                    "path": str(item),
-                    "name": item.name,
-                    "is_dir": item.is_dir(),
-                    "size_bytes": item.stat().st_size if item.is_file() else None,
-                })
-                if len(results) >= max_results:
-                    break
-        except Exception as exc:
-            raise ToolError(f"File search failed: {exc}") from exc
-
-        return results
+        return self.file_access.listing(
+            arguments.get("directory", "."), arguments["pattern"], arguments.get("max_results", 20)
+        )
 
 
 class LaunchApplicationTool(BaseTool):
@@ -323,7 +301,7 @@ class LaunchApplicationTool(BaseTool):
             raise ToolError(f"Failed to launch application '{app_name}': {exc}") from exc
 
 
-class DeleteFileTool(BaseTool):
+class DeleteFileTool(FileTool):
     """Safely delete a file (Category C: Strictly Consequential)."""
 
     name = "delete_file"
@@ -338,15 +316,7 @@ class DeleteFileTool(BaseTool):
     }
 
     def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        f_path = Path(arguments["file_path"]).resolve()
-        if not f_path.is_file():
-            raise ToolError(f"File '{f_path}' does not exist.")
-
-        try:
-            f_path.unlink()
-            return {"status": "SUCCESS", "deleted_file": str(f_path)}
-        except Exception as exc:
-            raise ToolError(f"Failed to delete file '{f_path}': {exc}") from exc
+        return self.file_access.delete(arguments["file_path"])
 
 
 class GetSystemTimeTool(BaseTool):

@@ -21,6 +21,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 import pytest
 
+from amane.agent.file_access import AgentFileAccess
 from amane.agent.executor import TaskExecutor
 from amane.agent.memory import TaskMemoryManager
 from amane.agent.models import (
@@ -532,9 +533,10 @@ class TestWindowsTools:
             assert "name" in results[0]
             assert "pid" in results[0]
 
-    def test_file_search_tool(self) -> None:
-        tool = FileSearchTool()
-        results = tool.execute({"pattern": "pyproject.toml", "directory": "."})
+    def test_file_search_tool(self, tmp_path: Path) -> None:
+        (tmp_path / "pyproject.toml").touch()
+        tool = FileSearchTool(AgentFileAccess((str(tmp_path),)))
+        results = tool.execute({"pattern": "pyproject.toml", "directory": str(tmp_path)})
         assert isinstance(results, list)
         assert any("pyproject.toml" in r["name"] for r in results)
 
@@ -548,7 +550,7 @@ class TestWindowsTools:
         test_file.write_text("temporary data")
         assert test_file.exists()
 
-        tool = DeleteFileTool()
+        tool = DeleteFileTool(AgentFileAccess((str(tmp_path),)))
         res = tool.execute({"file_path": str(test_file)})
         assert res["status"] == "SUCCESS"
         assert not test_file.exists()

@@ -1,17 +1,38 @@
 """Amane Desktop Companion Application Entry Point.
 
-Initializes Qt application runtime, window manager, high-DPI scaling, and event loop.
+Initializes Qt application runtime, window manager, high-DPI scaling, single-instance
+protection, system logging, and event loop.
 """
 
 from __future__ import annotations
 
 import logging
+import os
+from pathlib import Path
 import signal
 import sys
-from typing import Sequence
+from typing import Any, Sequence
 
-# 1. Windows DLL preload safeguard (Must execute before any Qt module import)
+# 1. Standalone Python bootstrap: ensure src is in sys.path
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+_SRC_DIR = _PROJECT_ROOT / "src"
+if str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
+# 2. Windows DLL directory registration & DLL preloads (Must execute before Qt import)
 if sys.platform == "win32":
+    _pixi_lib_bin = Path(sys.prefix) / "Library" / "bin"
+    if _pixi_lib_bin.is_dir() and hasattr(os, "add_dll_directory"):
+        try:
+            _pixi_dll_directory = os.add_dll_directory(str(_pixi_lib_bin))
+        except Exception:
+            pass
+
+    # Ensure PATH contains Library/bin for dynamic linkers
+    _current_path = os.environ.get("PATH", "")
+    if str(_pixi_lib_bin) not in _current_path:
+        os.environ["PATH"] = str(_pixi_lib_bin) + ";" + _current_path
+
     try:
         import ctypes
         ctypes.WinDLL(r"C:\Windows\System32\icuuc.dll")
@@ -27,14 +48,89 @@ from amane.desktop.window_manager import WindowManager
 
 logger = logging.getLogger("amane.desktop")
 
+AMANE_SINGLE_INSTANCE_MUTEX = "Local\\Amane_Desktop_Companion_SingleInstance_Mutex"
+AMANE_ACTIVATE_EVENT = "Local\\Amane_Desktop_Companion_Activate_Event"
+AMANE_SHUTDOWN_EVENT = "Local\\Amane_Desktop_Companion_Shutdown_Event"
+
+
+def get_log_dir() -> Path:
+    """Return directory for desktop companion logs."""
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        base_dir = Path(local_app_data) / "Amane" / "logs"
+    else:
+        base_dir = Path.home() / ".amane" / "logs"
+    base_dir.mkdir(parents=True, exist_ok=True)
+    return base_dir
+
+
+def check_and_acquire_single_instance(allow_multiple: bool = False) -> tuple[bool, Any, Any]:
+    """Check for an existing running instance of Amane Desktop Companion.
+
+    If an instance already exists, signals it to activate its UI and returns False.
+    Otherwise, creates the mutex and activation event and returns True.
+
+    Returns:
+        (is_first_instance, mutex_handle, activate_event_handle)
+    """
+    if sys.platform != "win32" or allow_multiple:
+        return True, None, None
+
+    import ctypes
+    kernel32 = ctypes.windll.kernel32
+    ERROR_ALREADY_EXISTS = 183
+
+    # Attempt to create / acquire the mutex
+    mutex = kernel32.CreateMutexW(None, False, AMANE_SINGLE_INSTANCE_MUTEX)
+    if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+        # Already running: signal existing instance to activate / show overlay
+        logger.info("Another instance of Amane is already running. Signaling existing instance...")
+        event = kernel32.OpenEventW(0x0002, False, AMANE_ACTIVATE_EVENT)  # EVENT_MODIFY_STATE
+        if event:
+            kernel32.SetEvent(event)
+            kernel32.CloseHandle(event)
+        if mutex:
+            kernel32.CloseHandle(mutex)
+        return False, None, None
+
+    # First instance: create auto-reset activation event
+    activate_event = kernel32.CreateEventW(None, False, False, AMANE_ACTIVATE_EVENT)
+    return True, mutex, activate_event
+
 
 def run_desktop_app(argv: Sequence[str] | None = None) -> int:
     """Run Amane Desktop Companion application."""
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
-    logger.info("Starting Amane Desktop Companion (Checkpoint 1)...")
+    args = list(argv) if argv is not None else sys.argv[1:]
+    allow_multiple = "--allow-multiple" in args
+
+    # Configure logging (both Console and File)
+    log_dir = get_log_dir()
+    log_file = log_dir / "companion.log"
+
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.INFO)
+    if not root_logger.handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        )
+    has_file_handler = any(isinstance(h, logging.FileHandler) for h in root_logger.handlers)
+    if not has_file_handler:
+        try:
+            fh = logging.FileHandler(log_file, encoding="utf-8")
+            fh.setLevel(logging.INFO)
+            fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+            root_logger.addHandler(fh)
+        except Exception as exc:
+            logger.warning("Could not attach file handler for logging: %s", exc)
+
+    logger.info("Starting Amane Desktop Companion...")
+
+    # Single-instance enforcement
+    is_first, mutex, activate_event = check_and_acquire_single_instance(allow_multiple=allow_multiple)
+    if not is_first:
+        logger.info("Amane is already running in background. Signaled existing instance and exiting.")
+        return 0
 
     # Configure High-DPI scaling before creating QApplication
     if hasattr(Qt, "HighDpiScaleFactorRoundingPolicy"):
@@ -44,6 +140,12 @@ def run_desktop_app(argv: Sequence[str] | None = None) -> int:
 
     app = QApplication.instance()
     if app is None:
+        try:
+            from amane.avatar.renderers.webgl_renderer import register_renderer_scheme
+
+            register_renderer_scheme()
+        except (ImportError, OSError, RuntimeError) as exc:
+            logger.warning("Experimental 3D is unavailable: %s", exc)
         app = QApplication(list(argv) if argv is not None else sys.argv)
 
     app.setApplicationName("Amane")
@@ -58,10 +160,20 @@ def run_desktop_app(argv: Sequence[str] | None = None) -> int:
     manager = WindowManager(settings)
     manager.start()
 
-    # Enable Ctrl+C handling in terminal by ticking Python interpreter via QTimer
+    # Periodic timer to handle Python signals (Ctrl+C) and Win32 activation events
     sigint_timer = QTimer()
     sigint_timer.setInterval(250)
-    sigint_timer.timeout.connect(lambda: None)
+
+    def _periodic_check() -> None:
+        # Check Win32 activation event if available
+        if sys.platform == "win32" and activate_event:
+            import ctypes
+            # WAIT_OBJECT_0 == 0
+            if ctypes.windll.kernel32.WaitForSingleObject(activate_event, 0) == 0:
+                logger.info("Activation event received from secondary launch attempt. Opening overlay.")
+                manager.on_global_hotkey()
+
+    sigint_timer.timeout.connect(_periodic_check)
     sigint_timer.start()
 
     def _sigint_handler(signum: int, frame: Any) -> None:
@@ -71,7 +183,19 @@ def run_desktop_app(argv: Sequence[str] | None = None) -> int:
     signal.signal(signal.SIGINT, _sigint_handler)
 
     logger.info("Amane Desktop Companion is running. Press Alt + A to activate.")
-    return app.exec()
+    try:
+        exit_code = app.exec()
+    finally:
+        # Clean up Win32 synchronization objects on exit
+        if sys.platform == "win32":
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            if activate_event:
+                kernel32.CloseHandle(activate_event)
+            if mutex:
+                kernel32.CloseHandle(mutex)
+
+    return exit_code
 
 
 def main() -> None:

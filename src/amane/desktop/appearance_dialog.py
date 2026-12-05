@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSpacerItem,
     QSplitter,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -146,6 +147,7 @@ class AppearanceDialog(QDialog):
     """Appearance and Character Avatar Settings Dialog."""
 
     avatar_changed = Signal(object)  # Emits new active CharacterProfile or None
+    restore_default_requested = Signal()
 
     def __init__(
         self,
@@ -170,7 +172,12 @@ class AppearanceDialog(QDialog):
 
     def _init_ui(self) -> None:
         """Construct the appearance dialog layout."""
-        main_layout = QVBoxLayout(self)
+        shell = QVBoxLayout(self)
+        self._tabs = QTabWidget(self)
+        shell.addWidget(self._tabs)
+        artwork = QWidget()
+        self._tabs.addTab(artwork, "2D Artwork")
+        main_layout = QVBoxLayout(artwork)
         main_layout.setContentsMargins(18, 18, 18, 18)
         main_layout.setSpacing(14)
 
@@ -361,6 +368,16 @@ class AppearanceDialog(QDialog):
         close_btn.clicked.connect(self.accept)
         bottom_layout.addWidget(close_btn)
         main_layout.addLayout(bottom_layout)
+
+    def add_character_library(self, library: QWidget) -> None:
+        self._tabs.insertTab(0, library, "Character Library")
+        self._tabs.setCurrentWidget(library)
+        self._tabs.currentChanged.connect(
+            lambda index: library.finish_preview() if self._tabs.widget(index) is not library else None
+        )
+
+    def add_animation_settings(self, animation: QWidget) -> None:
+        self._tabs.addTab(animation, "Animation")
 
     def _apply_stylesheet(self) -> None:
         """Apply modern dark theme to appearance dialog."""
@@ -747,3 +764,4 @@ class AppearanceDialog(QDialog):
         self._selected_profile_id = "__default__"
         self.refresh_profile_list()
         self.avatar_changed.emit(None)
+        self.restore_default_requested.emit()

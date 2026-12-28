@@ -401,6 +401,13 @@ def test_vrm_reuses_host_and_releases_resources_on_explicit_eviction(seed_charac
     assert sample(host)["mode"] == "vrm"
     assert sample(host)["textures"] > 0
     assert sample(host)["clearAlpha"] == 0
+    evidence_dir = os.environ.get("AMANE_EVIDENCE_DIR")
+    if evidence_dir:
+        QTest.qWait(500)
+        image = manager.companion.grab().toImage()
+        target = Path(evidence_dir) / "seed-san-wayland.png"
+        assert not target.exists(), "Refusing to overwrite evidence"
+        assert not image.isNull() and image.save(str(target))
     assert host._request_guard.model_url == b""
     assert host._assets_handler.model is None
     javascript(page, """

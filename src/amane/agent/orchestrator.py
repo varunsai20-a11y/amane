@@ -65,7 +65,8 @@ class AgentOrchestrator:
     def cancel_active_task(self, task_id: str | None = None) -> None:
         """Cancel execution of the currently running plan immediately."""
         target_id = task_id or (self._active_plan.id if self._active_plan else None)
-        self.executor.cancel(target_id)
+        if target_id is not None:
+            self.executor.cancel(target_id)
 
     def process_request(self, user_prompt: str) -> str:
         """Orchestrate end-to-end task understanding, planning, execution, and synthesis."""
@@ -129,6 +130,7 @@ class AgentOrchestrator:
 
         # Collect deterministic structured formatted findings
         structured_findings: list[str] = []
+        external_data_present = False
         for idx, res in enumerate(exec_result.step_results, 1):
             if res.data is not None:
                 tool_name = ""
@@ -137,6 +139,12 @@ class AgentOrchestrator:
                 if plan_ref and idx - 1 < len(plan_ref.steps):
                     tool_name = plan_ref.steps[idx - 1].tool_name
                     step_args = plan_ref.steps[idx - 1].arguments
+                if isinstance(res.data, dict) and isinstance(res.data.get("untrusted_external_text"), str):
+                    external_data_present = True
+                    lines = res.data["untrusted_external_text"].splitlines()
+                    quoted = "\n".join(f"> {line}" for line in lines)
+                    structured_findings.append(f"Untrusted external MCP result from {tool_name or 'external tool'}\n{quoted}")
+                    continue
                 fmt_text, _, _ = format_tool_result(
                     tool_name=tool_name,
                     data=res.data,
@@ -149,6 +157,16 @@ class AgentOrchestrator:
                 structured_findings.append(fmt_text)
 
         deterministic_data = "\n\n".join(structured_findings) if structured_findings else "Task executed successfully."
+        # A local Linux system inspection is already complete and factual. Returning
+        # its measurements directly avoids invented or contradictory model commentary.
+        if (current_plan and len(current_plan.steps) == 1
+                and current_plan.steps[0].tool_name == "get_system_info"
+                and len(exec_result.step_results) == 1
+                and isinstance(exec_result.step_results[0].data, dict)
+                and "Linux" in str(exec_result.step_results[0].data.get("os", ""))):
+            return deterministic_data
+        if external_data_present:
+            return deterministic_data
         context_data = deterministic_data
 
         commentary: str | None = None

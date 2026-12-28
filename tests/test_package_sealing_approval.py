@@ -33,6 +33,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import sys
 from typing import Any
 import pytest
 
@@ -62,12 +63,24 @@ from amane.vault.encryption import WindowsDPAPIEncryptionService
 
 
 @pytest.fixture
-def seal_env(tmp_path: Path):
+def seal_env(tmp_path: Path, monkeypatch):
     """Set up database and entities for package sealing and approval tests."""
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
-    enc_service = WindowsDPAPIEncryptionService()
+    if sys.platform == "win32":
+        enc_service = WindowsDPAPIEncryptionService()
+    elif sys.platform == "linux":
+        from amane.vault.linux_encryption import SecretServiceEncryption
+
+        enc_service = SecretServiceEncryption()
+        # Exercise real Linux authenticated encryption with a disposable key.
+        # The separate keyring tests verify lookup and fail-closed behavior.
+        ephemeral_key = os.urandom(32)
+        monkeypatch.setattr(enc_service, "_key", lambda *, create: ephemeral_key)
+    else:
+        pytest.skip("No configured package encryption adapter for this platform")
+
     apply_migrations(conn, encryption_service=enc_service)
     repo = CareerRepository(conn, encryption_service=enc_service)
 
@@ -734,6 +747,7 @@ def test_cli_seal_approve_verify_revoke_status_workflow(seal_env):
 # 9. Real User Vault Isolation Test
 # =============================================================================
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows LOCALAPPDATA vault isolation")
 def test_real_user_vault_isolation(seal_env):
     """Verify that real user records in %LOCALAPPDATA%\\Amane\\vault remain completely untouched."""
     local_app_data = os.environ.get("LOCALAPPDATA", "")

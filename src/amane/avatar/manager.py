@@ -210,8 +210,11 @@ class AvatarManager(QObject):
 
     def create_test_renderer(self, parent: QWidget) -> BaseCharacterRenderer:
         """Build the session-only renderer without changing the active avatar profile."""
+        import sys
+        if sys.platform == "linux":
+            from amane.avatar.renderers.isolated_proxy import IsolatedRendererProxy
+            return IsolatedRendererProxy(parent)
         from amane.avatar.renderers.webgl_renderer import WebGLTestRenderer
-
         return WebGLTestRenderer(parent)
 
     def load_experimental_character(self):

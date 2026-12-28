@@ -118,6 +118,9 @@ class TaskExecutor:
             result = self._execute_step(step, plan=plan)
             step_results.append(result)
 
+            if self.is_task_cancelled(plan.id):
+                continue
+
             if not result.success:
                 plan.status = TaskStatus.FAILED
                 plan.error_message = result.error_message
@@ -260,6 +263,8 @@ class TaskExecutor:
                 f"{prefix}. Step '{step.title if step else root}' did not succeed or has no result."
             )
 
+        if getattr(self.tool_registry.get(step.tool_name), "external_result", False):
+            raise ToolValidationError("External MCP output cannot supply arguments to another tool.")
         val = step.result.data
         if not tokens_to_resolve:
             return val
@@ -585,13 +590,24 @@ class TaskExecutor:
                 self._emit_progress(step, f"[Skipped] {step.title}: No actionable job match available.")
                 return step.result
 
+        # Validate external arguments before displaying the exact payload for approval.
+        external = getattr(tool, "private_audit_arguments", False)
+        if external:
+            try:
+                step.arguments = tool.validate(step.arguments)
+            except Exception:
+                step.status = StepStatus.FAILED
+                step.result = StepResult(success=False, error_message="External tool argument validation failed.")
+                return step.result
+
         # Authorization check
         try:
             self.permission_manager.check_authorization(
                 tool_name=step.tool_name,
                 category=tool.category,
                 arguments=step.arguments,
-                description=step.title,
+                description=tool.approval_description if external else step.title,
+                **({"private_audit_arguments": True} if external else {}),
             )
         except PermissionDeniedError as p_err:
             step.status = StepStatus.FAILED
@@ -619,7 +635,10 @@ class TaskExecutor:
             attempt += 1
             step.retry_count = attempt - 1
             try:
-                out = tool.execute(validated_args)
+                if external:
+                    out = tool.execute_authorized(validated_args, lambda: self.is_task_cancelled(plan.id if plan else None))
+                else:
+                    out = tool.execute(validated_args)
                 dur = round(time.perf_counter() - t_step0, 3)
                 step.status = StepStatus.COMPLETED
                 step.result = StepResult(
@@ -639,7 +658,7 @@ class TaskExecutor:
                     step.max_retries + 1,
                     exc,
                 )
-                if self._is_non_retryable(exc):
+                if getattr(tool, "no_retry", False) or self._is_non_retryable(exc):
                     logger.info("Deterministic non-retryable failure detected for step '%s'; halting retries immediately.", step.id)
                     dur = round(time.perf_counter() - t_step0, 3)
                     step.status = StepStatus.FAILED

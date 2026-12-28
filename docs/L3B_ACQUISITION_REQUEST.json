@@ -1,0 +1,117 @@
+{
+  "status": "AWAITING USER APPROVAL",
+  "scope": "L3-B only; no new runtime packages or optional integrations",
+  "assets": [
+    {
+      "name": "Whisper multilingual base",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.bin",
+      "download_bytes": 147951465,
+      "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+      "license": "MIT",
+      "destination": "models/ggml-base.bin",
+      "note": ""
+    },
+    {
+      "name": "Piper LJ Speech medium en_US-ljspeech-medium.onnx",
+      "url": "https://huggingface.co/rhasspy/piper-voices/resolve/6f75de497640247e030d7607ac2a5fe335b6f8e9/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx",
+      "download_bytes": 63531379,
+      "sha256": "6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22",
+      "license": "Repository MIT; model card identifies public-domain LJ Speech dataset",
+      "destination": "piper/en_US-ljspeech-medium.onnx",
+      "note": "Explicit approval to change English voice from Lessac required; keep Lessac settings recoverable."
+    },
+    {
+      "name": "Piper LJ Speech medium en_US-ljspeech-medium.onnx.json",
+      "url": "https://huggingface.co/rhasspy/piper-voices/resolve/6f75de497640247e030d7607ac2a5fe335b6f8e9/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx.json",
+      "download_bytes": 4972,
+      "sha256": "141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860",
+      "license": "Repository MIT; model card identifies public-domain LJ Speech dataset",
+      "destination": "piper/en_US-ljspeech-medium.onnx.json",
+      "note": "Explicit approval to change English voice from Lessac required; keep Lessac settings recoverable."
+    },
+    {
+      "name": "ort",
+      "url": "https://github.com/VOICEVOX/onnxruntime-builder/releases/download/voicevox_onnxruntime-1.23.2/voicevox_onnxruntime-linux-x64-1.23.2.tgz",
+      "download_bytes": 8214849,
+      "sha256": "0860cfbd5a80201b1bf95cae13ca2db8dc01f32f5674cc8193146047a9212fdb",
+      "license": "ONNX Runtime MIT and bundled third-party notices",
+      "destination": "voicevox/onnxruntime",
+      "note": ""
+    },
+    {
+      "name": "vvm",
+      "url": "https://github.com/VOICEVOX/voicevox_vvm/releases/download/0.17.0/1.vvm",
+      "download_bytes": 60571189,
+      "sha256": "e16ffb6fc3e13e1be4ebc3831cc39df019cbac96b28bbed7653a4bb51c4d7d5d",
+      "license": "VOICEVOX model terms plus Meimei Himari terms; credit VOICEVOX:冥鳴ひまり",
+      "destination": "voicevox",
+      "note": ""
+    },
+    {
+      "name": "jtalk",
+      "url": "https://github.com/r9y9/open_jtalk/releases/download/v1.11.1/open_jtalk_dic_utf_8-1.11.tar.gz",
+      "download_bytes": 23646843,
+      "sha256": "fe6ba0e43542cef98339abdffd903e062008ea170b04e7e2a35da805902f382a",
+      "license": "Open JTalk Modified BSD; inspect bundled dictionary notices before activation",
+      "destination": "voicevox",
+      "note": "No publisher digest; digest corroborated by independent Hugging Face mirrors, not publisher authentication. Official release asset ID 45068559; stage and verify notices before activation."
+    },
+    {
+      "name": "kws",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
+      "download_bytes": 17626723,
+      "sha256": "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a",
+      "license": "Apache-2.0, maintainer clarification 2026-10-26; retain bundled notices",
+      "destination": "models",
+      "note": "Existing archive and per-file gates retained; publisher API has no digest. English wake word, independent of forced Japanese conversation mode."
+    },
+    {
+      "name": "Silero VAD v6.2 candidate",
+      "url": "https://raw.githubusercontent.com/snakers4/silero-vad/be95df9152c0d7618fa1edfeb296fc3dae32376f/src/silero_vad/data/silero_vad.onnx",
+      "download_bytes": 2327524,
+      "sha256": "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3",
+      "license": "MIT",
+      "destination": "models/silero_vad.onnx",
+      "note": "QUARANTINE: expected SHA is existing production gate, not independently verified for these bytes. Official Git blob 80c5592ef1f4c9ede3e357bbd02eb863358a6a9d. Source v5 label and 2333763-byte size disagree with metadata. Reject mismatched digest; no gate changes under this approval."
+    },
+    {
+      "name": "HRNetV2 source weights",
+      "url": "https://huggingface.co/hysts/anime-face-detector-hrnetv2/resolve/9b3435248b26aeb82e2a8578fe9d86d5d57158af/model.safetensors",
+      "download_bytes": 38917560,
+      "sha256": "e71271376406a743c01528a0460637fcc06e72aeeea583f85007cc72dc8b7a4a",
+      "license": "MIT model and reference code; retain third-party notices",
+      "destination": "recovery-stage/hrnet/model.safetensors",
+      "note": "Weights acquisition only. No conversion toolkit installation; no production ONNX gate changes."
+    }
+  ],
+  "total_download_bytes": 362792504,
+  "storage": {
+    "voice_installed_estimate_mib": [
+      400,
+      650
+    ],
+    "voice_stage_and_install_reserve_mib": 1024,
+    "hrnet_weights_and_candidate_onnx_reserve_mib": 128,
+    "combined_reserve_mib": 1280,
+    "explanation": "Estimates, not measured extraction sizes. Enforce reservation before extraction and stop if exceeded. Existing independent runtime excluded; approximately 30 GiB currently free. Vivi and isolated conversion toolkit excluded because size/tool lock is unresolved."
+  },
+  "memory_estimates_mib": {
+    "whisper_base_cpu": [
+      300,
+      800
+    ],
+    "piper_cpu": [
+      150,
+      400
+    ],
+    "voicevox_cpu": [
+      300,
+      900
+    ],
+    "vad_and_kws": [
+      50,
+      200
+    ],
+    "explanation": "Planning estimates, not live measurements. Load on demand, CPU-only initially, serialize TTS; avoid retaining both synthesizers unnecessarily. Live peak acceptance still required."
+  }
+}

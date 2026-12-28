@@ -91,6 +91,7 @@ def test_local_record_is_create_only_and_checksum_bound(character, tmp_path, mon
     original = glb(*character)
     source.write_bytes(original)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     monkeypatch.setattr(character_store, "SEED_SHA256", hashlib.sha256(original).hexdigest())
     location = character_store.install_seed_character(source)
     record = location / "character.json"
@@ -183,12 +184,16 @@ def test_managed_character_rejects_redirected_asset_directory(character, tmp_pat
     original_assets = profile / "assets"
     displaced = tmp_path / "outside"
     original_assets.rename(displaced)
-    result = subprocess.run(
-        ["cmd.exe", "/d", "/c", "mklink", "/J", str(original_assets), str(displaced)],
-        capture_output=True,
-    )
-    if result.returncode:
-        pytest.skip("Windows junction creation unavailable.")
+    import sys
+    if sys.platform == "linux":
+        original_assets.symlink_to(displaced, target_is_directory=True)
+    else:
+        result = subprocess.run(
+            ["cmd.exe", "/d", "/c", "mklink", "/J", str(original_assets), str(displaced)],
+            capture_output=True,
+        )
+        if result.returncode:
+            pytest.skip("Windows junction creation unavailable.")
     try:
         with pytest.raises((OSError, ValueError)):
             store.load(record["id"])
@@ -197,4 +202,4 @@ def test_managed_character_rejects_redirected_asset_directory(character, tmp_pat
         assert (displaced / "model.vrm").read_bytes() == source.read_bytes()
         assert (profile / "character.json").is_file()
     finally:
-        original_assets.rmdir()
+        original_assets.unlink() if original_assets.is_symlink() else original_assets.rmdir()

@@ -71,7 +71,7 @@ class AshbyJobSourceProvider(JobSourceProvider):
         seen_ids: set[str] = set()
 
         for item in jobs_data:
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or item.get("isListed") is False:
                 continue
             raw_id = item.get("id")
             if raw_id is None:

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import io
 import logging
-import os
 import re
 import tempfile
 import time
@@ -69,6 +69,7 @@ class AudioTranscriptionService:
         cpu_threads: int = 6,
         threads: int | None = None,
         timeout_seconds: float = 45.0,
+        voice_activity_gate: bool = False,
     ) -> None:
         self.runtime = runtime or WhisperCppRuntime()
         self.model_manager = model_manager or STTModelManager()
@@ -77,6 +78,7 @@ class AudioTranscriptionService:
         eff_threads = threads if threads is not None else cpu_threads
         self.cpu_threads = max(1, int(eff_threads))
         self.timeout_seconds = max(1.0, float(timeout_seconds))
+        self.voice_activity_gate = voice_activity_gate
 
     @property
     def threads(self) -> int:
@@ -182,6 +184,28 @@ class AudioTranscriptionService:
                 error_message="Audio is silent or below energy threshold",
             )
 
+        if self.voice_activity_gate:
+            from amane.voice.vad_service import SileroVADService
+
+            vad = SileroVADService()
+            try:
+                speech = vad.has_speech(float_audio, sample_rate=sample_rate, min_speech_chunks=4)
+            except Exception:
+                logger.warning("Speech detection unavailable", exc_info=True)
+                return TranscriptionResult(
+                    text="", language="unknown", model_name=self.model_name,
+                    processing_duration_seconds=time.perf_counter() - start_time,
+                    success=False, error_message="Local speech detection is unavailable.",
+                )
+            finally:
+                vad.close()
+            if not speech:
+                return TranscriptionResult(
+                    text="", language="unknown", model_name=self.model_name,
+                    processing_duration_seconds=time.perf_counter() - start_time,
+                    error_message="No clear speech detected.",
+                )
+
         # 2. Check Runtime Availability
         if not self.runtime.is_available():
             return TranscriptionResult(
@@ -215,14 +239,23 @@ class AudioTranscriptionService:
         # Initial prompt bias: Guide decoder away from exotic languages (e.g. Tamil hallucinations)
         initial_prompt = "こんにちは、天音です。Hello, Amane." if active_lang in ("auto", "ja") else "Hello, Amane."
 
-        # 5. Write Temporary WAV File for whisper-cli
-        temp_wav_path: str | None = None
+        # Only whisper-cli's transcript output uses a private temporary directory.
+        with tempfile.TemporaryDirectory(prefix="amane-stt-") as directory:
+            return self._transcribe_wav(
+                self._encode_wav(float_audio, sample_rate), Path(directory) / "transcript",
+                model_path, active_lang, initial_prompt, start_time,
+            )
+
+    def _transcribe_wav(
+        self, wav: bytes, output_stem: Path, model_path: Path, active_lang: str,
+        initial_prompt: str, start_time: float,
+    ) -> TranscriptionResult:
         try:
-            temp_wav_path = self._write_temp_wav(float_audio, sample_rate)
 
             # 6. Execute whisper.cpp
             raw_result = self.runtime.transcribe(
-                audio_path=Path(temp_wav_path),
+                audio_path=wav,
+                output_stem=output_stem,
                 model_path=model_path,
                 language=active_lang,
                 cpu_threads=self.cpu_threads,
@@ -247,7 +280,8 @@ class AudioTranscriptionService:
                 )
                 try:
                     retry_ja = self.runtime.transcribe(
-                        audio_path=Path(temp_wav_path),
+                        audio_path=wav,
+                        output_stem=output_stem,
                         model_path=model_path,
                         language="ja",
                         cpu_threads=self.cpu_threads,
@@ -264,7 +298,8 @@ class AudioTranscriptionService:
                     else:
                         # Try English
                         retry_en = self.runtime.transcribe(
-                            audio_path=Path(temp_wav_path),
+                            audio_path=wav,
+                            output_stem=output_stem,
                             model_path=model_path,
                             language="en",
                             cpu_threads=self.cpu_threads,
@@ -323,12 +358,6 @@ class AudioTranscriptionService:
                 success=False,
                 error_message=str(exc),
             )
-        finally:
-            if temp_wav_path and os.path.exists(temp_wav_path):
-                try:
-                    os.unlink(temp_wav_path)
-                except OSError:
-                    pass
 
     @staticmethod
     def _contains_tamil_script(text: str) -> bool:
@@ -336,19 +365,13 @@ class AudioTranscriptionService:
         return bool(re.search(r"[\u0b80-\u0bff]", text))
 
     @staticmethod
-    def _write_temp_wav(audio_data: np.ndarray, sample_rate: int) -> str:
-        """Write float32 audio as a 16-bit PCM WAV to a temporary file."""
-        int16_data = (np.clip(audio_data, -1.0, 1.0) * 32767.0).astype(np.int16)
-        fd, temp_path = tempfile.mkstemp(suffix=".wav", prefix="amane_stt_")
-        os.close(fd)
-        try:
-            with wave.open(temp_path, "wb") as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)
-                wf.setframerate(sample_rate)
-                wf.writeframes(int16_data.tobytes())
-            return temp_path
-        except Exception:
-            if os.path.exists(temp_path):
-                os.unlink(temp_path)
-            raise
+    def _encode_wav(audio_data: np.ndarray, sample_rate: int) -> bytes:
+        """Encode float32 memory as little-endian PCM for whisper-cli stdin."""
+        samples = (np.clip(audio_data, -1.0, 1.0) * 32767.0).astype("<i2")
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(sample_rate)
+            wav.writeframes(samples.tobytes())
+        return buffer.getvalue()

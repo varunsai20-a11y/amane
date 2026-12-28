@@ -433,8 +433,8 @@ class CareerRepository:
     def _get_encryption_service(self) -> Any:
         if self._encryption_service is None:
             try:
-                from amane.vault.encryption import WindowsDPAPIEncryptionService
-                self._encryption_service = WindowsDPAPIEncryptionService()
+                from amane.vault.encryption import default_encryption_service
+                self._encryption_service = default_encryption_service()
             except Exception:
                 pass
         return self._encryption_service

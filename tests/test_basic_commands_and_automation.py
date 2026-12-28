@@ -108,7 +108,7 @@ def test_01_time_and_timezone():
 
     fmt, total, disp = format_tool_result("get_system_time", res)
     assert total == 1
-    assert "Current Windows Host Time & Date:" in fmt
+    assert "Host Time & Date:" in fmt
     assert res["day_of_week"] in fmt
     assert res["timezone_name"] in fmt
 
@@ -248,8 +248,11 @@ def test_06_battery_percentage_and_charging_state():
     """Verify battery tool when battery is present and charging."""
     tool = GetBatteryStatusTool()
 
+    mock_gps = MagicMock()
+    fake_windll = MagicMock()
+    fake_windll.kernel32.GetSystemPowerStatus = mock_gps
     with patch("sys.platform", "win32"), \
-         patch("ctypes.windll.kernel32.GetSystemPowerStatus") as mock_gps:
+         patch.object(ctypes, "windll", fake_windll, create=True):
         def fill_sps(sps_ref):
             sps = sps_ref._obj
             sps.ACLineStatus = 1  # Plugged in
@@ -279,8 +282,11 @@ def test_07_desktop_without_battery():
     """Verify battery tool on desktop PC without a battery."""
     tool = GetBatteryStatusTool()
 
+    mock_gps = MagicMock()
+    fake_windll = MagicMock()
+    fake_windll.kernel32.GetSystemPowerStatus = mock_gps
     with patch("sys.platform", "win32"), \
-         patch("ctypes.windll.kernel32.GetSystemPowerStatus") as mock_gps:
+         patch.object(ctypes, "windll", fake_windll, create=True):
         def fill_sps(sps_ref):
             sps = sps_ref._obj
             sps.ACLineStatus = 1
@@ -332,7 +338,7 @@ def test_09_ram_information():
     assert res["ram_available_gb"] >= 0
 
     fmt, _, _ = format_tool_result("get_system_info", res)
-    assert "Windows System Specifications:" in fmt
+    assert "System Specifications:" in fmt
     assert "Memory:" in fmt
     assert "GB total" in fmt
 
@@ -355,7 +361,7 @@ def test_10_disk_usage():
     assert "percent_used" in d0
 
     fmt, _, _ = format_tool_result("get_disk_info", res)
-    assert "Windows Storage Drives:" in fmt
+    assert "Storage Drives:" in fmt
     assert d0["drive"] in fmt
     assert "GB free" in fmt
 
@@ -421,7 +427,7 @@ def test_13_process_listing():
         assert "pid" in p0
 
     fmt, total, disp = format_tool_result("process_list", res, limit=5)
-    assert "Active Windows Processes" in fmt
+    assert "Processes" in fmt
 
 
 # ==============================================================================
@@ -438,13 +444,20 @@ def test_14_whitelisted_application_launch():
         mock_popen.return_value = mock_proc
         res = tool.execute({"app_name": "notepad"})
         assert res["status"] == "SUCCESS"
-        assert res["app"] == "notepad"
+        assert res["app"] == ("kwrite" if sys.platform == "linux" else "notepad")
         assert res["pid"] == 9999
+        launched = mock_popen.call_args.args[0]
+        assert len(launched) == 1
+        assert Path(launched[0]).name == ("kwrite" if sys.platform == "linux" else "notepad")
+        assert not mock_popen.call_args.kwargs.get("shell", False)
 
     # Unapproved application MUST be rejected
     with pytest.raises(ToolValidationError) as exc_info:
         tool.execute({"app_name": "cmd.exe"})
-    assert "not in the approved application whitelist" in str(exc_info.value)
+    if sys.platform == "linux":
+        assert "Use an approved app name without command-line arguments" in str(exc_info.value)
+    else:
+        assert "not in the approved application whitelist" in str(exc_info.value)
 
 
 # ==============================================================================

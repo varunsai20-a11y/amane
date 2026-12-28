@@ -46,12 +46,21 @@ from tests.fixtures.browser_fixtures import FIXTURE_COMPREHENSIVE_APPLICATION_FO
 
 
 @pytest.fixture
-def workflow_env(tmp_path: Path):
+def workflow_env(tmp_path: Path, monkeypatch):
     """Set up an end-to-end career workflow environment with local HTML form fixture."""
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
-    enc_service = WindowsDPAPIEncryptionService()
+    if sys.platform == "win32":
+        enc_service = WindowsDPAPIEncryptionService()
+    elif sys.platform == "linux":
+        from amane.vault.linux_encryption import SecretServiceEncryption
+
+        enc_service = SecretServiceEncryption()
+        ephemeral_key = os.urandom(32)
+        monkeypatch.setattr(SecretServiceEncryption, "_key", lambda self, *, create: ephemeral_key)
+    else:
+        pytest.skip("No package encryption adapter for this platform")
     apply_migrations(conn, encryption_service=enc_service)
 
     conv_repo = ConversationRepository(conn)
@@ -249,7 +258,7 @@ async def test_gate6_e2e_successful_workflow_on_local_fixture(workflow_env):
     assert "[Step 4/15] Document Export: PDF CV verified" in full_log_text
     assert "[Step 5/15] Application Package:" in full_log_text
     assert "[Step 6/15] Target Form Origin: Verified local fixture" in full_log_text
-    assert "[Step 7/15] Browser Containment: Launching Playwright session in Windows Job Object" in full_log_text
+    assert "[Step 7/15] Browser Containment: Launching a dedicated Playwright session" in full_log_text
     assert "[Step 8/15] Form Inspection:" in full_log_text
     assert "[Step 9/15] Form Mapping:" in full_log_text
     assert "[Step 10/15] Supervised Review: Enforcing granular per-field confirmation" in full_log_text
@@ -519,8 +528,7 @@ async def test_gate6_unc_and_remote_paths_strictly_rejected(workflow_env):
 def test_gate6_localhost_file_url_and_normalization(workflow_env):
     """Verify file://localhost/... is accepted and normalized to file:///..."""
     fixture_file = workflow_env["fixture_file"]
-    file_path_str = str(fixture_file).replace("\\", "/")
-    localhost_url = f"file://localhost/{file_path_str}"
+    localhost_url = fixture_file.as_uri().replace("file://", "file://localhost", 1)
 
     assert _is_local_or_loopback_url(localhost_url) is True
     normalized = _normalize_fixture_nav_url(localhost_url)

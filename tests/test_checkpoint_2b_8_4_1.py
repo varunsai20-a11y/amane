@@ -44,7 +44,7 @@ from amane.matching.relevance import CareerSearchConstraints, SearchResultList, 
 from amane.matching.status import CanonicalJobStatus
 from amane.storage.career_repository import CareerRepository, JobNotFoundError, JobPosting
 from amane.storage.db import connect_db
-from amane.vault.encryption import WindowsDPAPIEncryptionService
+from tests.fixtures.test_encryption import disposable_encryption
 
 
 def _make_test_job(
@@ -82,10 +82,13 @@ def _make_test_job(
 
 
 @pytest.fixture
-def career_repo():
-    conn = connect_db()
-    enc = WindowsDPAPIEncryptionService()
-    return CareerRepository(conn, encryption_service=enc)
+def career_repo(monkeypatch):
+    enc = disposable_encryption(monkeypatch)
+    conn = connect_db(":memory:")
+    try:
+        yield CareerRepository(conn, encryption_service=enc)
+    finally:
+        conn.close()
 
 
 # -----------------------------------------------------------------------------

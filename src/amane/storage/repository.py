@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import re
 import sqlite3
 import threading
 import uuid
@@ -101,6 +102,15 @@ class Message:
     role: str
     content: str
     created_at: str
+
+
+@dataclass(frozen=True)
+class HistoryExcerpt:
+    """A bounded text excerpt and its source message."""
+
+    message_id: int
+    role: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -1012,6 +1022,34 @@ class ConversationRepository(MemoryRepository):
             )
             for row in reversed(rows)
         ]
+
+    def search_recent_history(self, conversation_id: str, query: str) -> list[HistoryExcerpt]:
+        """Search a selected conversation locally, within 500 recent user/assistant messages."""
+        self._ensure_open()
+        term = query.strip()
+        if not 1 <= len(term) <= 120:
+            raise StorageValidationError("Search text must contain between 1 and 120 characters.")
+        pattern = re.compile(re.escape(term), re.IGNORECASE)
+        try:
+            rows = self._conn.execute(
+                "SELECT id, role, substr(content, 1, 8192) AS excerpt_source FROM messages "
+                "WHERE conversation_id = ? AND role IN ('user', 'assistant') "
+                "ORDER BY created_at DESC, id DESC LIMIT 500",
+                (conversation_id,),
+            )
+            results = []
+            for row in rows:
+                content = row["excerpt_source"]
+                match = pattern.search(content)
+                if match:
+                    start, end = max(0, match.start() - 60), min(len(content), match.end() + 100)
+                    excerpt = ("…" if start else "") + content[start:end] + ("…" if end < len(content) else "")
+                    results.append(HistoryExcerpt(row["id"], row["role"], excerpt))
+                    if len(results) == 10:
+                        break
+            return results
+        except sqlite3.Error as exc:
+            raise StorageError("Could not search the selected conversation.") from exc
 
     def close(self) -> None:
         """Close connection if owned by this repository instance."""

@@ -542,7 +542,10 @@ class TestWindowsTools:
 
     def test_launch_application_whitelist_rejection(self) -> None:
         tool = LaunchApplicationTool()
-        with pytest.raises(ToolValidationError, match="not in the approved application whitelist"):
+        import sys
+        message = ("not in the approved application whitelist" if sys.platform == "win32"
+                   else "Use an approved app name without command-line arguments")
+        with pytest.raises(ToolValidationError, match=message):
             tool.execute({"app_name": "malicious_script.exe"})
 
     def test_delete_file_tool(self, tmp_path: Path) -> None:
@@ -624,8 +627,10 @@ class TestTaskMemory:
 
 
 class TestAgentOrchestrator:
-    def test_orchestrator_executes_plan_even_if_intent_labeled_conversational(self) -> None:
+    def test_orchestrator_executes_plan_even_if_intent_labeled_conversational(self, monkeypatch) -> None:
         """Verify orchestrator executes planned steps even when LLM output labeled intent CONVERSATIONAL."""
+        from amane.agent.tools import GetSystemInfoTool
+        monkeypatch.setattr(GetSystemInfoTool, "execute", lambda self, args: {"os": "Windows 11", "ram_total_gb": 16, "ram_available_gb": 8})
         mock_provider = MagicMock()
         # First call: planner LLM returns valid steps with intent CONVERSATIONAL
         # Second call: response synthesizer returns final grounded summary
@@ -650,8 +655,10 @@ class TestAgentOrchestrator:
         assert orchestrator.active_plan.is_complete
         assert len(orchestrator.active_plan.steps) == 1
 
-    def test_orchestrator_grounded_synthesis_prompt_constraints(self) -> None:
+    def test_orchestrator_grounded_synthesis_prompt_constraints(self, monkeypatch) -> None:
         """Verify synthesis prompt strictly mandates grounded answers and prohibits hallucination."""
+        from amane.agent.tools import GetSystemInfoTool
+        monkeypatch.setattr(GetSystemInfoTool, "execute", lambda self, args: {"os": "Windows 11", "ram_total_gb": 16, "ram_available_gb": 8})
         mock_provider = MagicMock()
         mock_provider.chat.return_value = "Grounded response."
 
@@ -677,7 +684,9 @@ class TestAgentOrchestrator:
         assert "Hello! I am Amane" in response
         assert orchestrator.active_plan.intent == TaskIntent.CONVERSATIONAL
 
-    def test_multi_step_inspection_and_synthesis(self) -> None:
+    def test_multi_step_inspection_and_synthesis(self, monkeypatch) -> None:
+        from amane.agent.tools import GetSystemInfoTool
+        monkeypatch.setattr(GetSystemInfoTool, "execute", lambda self, args: {"os": "Windows 11", "ram_total_gb": 16, "ram_available_gb": 8})
         mock_provider = MagicMock()
         # Synthesis call returns natural response
         mock_provider.chat.return_value = "Your Windows system is operating normally with 16.0 GB total RAM and low CPU load."

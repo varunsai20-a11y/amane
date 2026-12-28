@@ -66,3 +66,24 @@ master_cv_*.txt
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# SQLite sidecars and private Amane state
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+companion_settings.json
+recovery-stage/
+private-backup/
+vault/
+exports/
+screenshots/
+*.screencap
+*.vrm
+*.gguf
+*.tar.zst

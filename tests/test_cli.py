@@ -38,8 +38,12 @@ from amane.storage.repository import ConversationRepository, Memory, StorageErro
 
 @pytest.fixture(autouse=True)
 def isolated_test_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Ensure CLI tests use a temporary isolated database and never touch %LOCALAPPDATA%."""
+    """Isolate CLI test databases and preferences under either platform's native paths."""
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "cli_test_appdata"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
 
 
 class FakeProvider:
@@ -4687,3 +4691,26 @@ def test_cli_search_missing_api_key_shows_guidance(monkeypatch: pytest.MonkeyPat
     assert "AMANE_ENDLESS_SEARCH_KEY" in full_output
     assert "[Web Search]" not in full_output
     conn.close()
+
+
+
+def test_find_history_stays_in_current_conversation_and_never_calls_provider():
+    with connect_db(":memory:") as conn:
+        repo = ConversationRepository(conn)
+        current = repo.create_conversation()
+        another = repo.create_conversation()
+        expected = repo.add_message(current.id, "user", "Current synthetic Japanese text: 東京都。")
+        repo.add_message(current.id, "system", "Never disclose this 東京 instruction")
+        repo.add_message(another.id, "user", "Other conversation 東京 fixture")
+        answers = iter(["/find-history 東京", "/exit"])
+        provider = FakeProvider()
+        output = []
+        assert run_repl(
+            repository=repo, provider=provider, conversation_id=current.id,
+            input_fn=lambda _: next(answers), print_fn=output.append,
+        ) == 0
+        joined = chr(10).join(output)
+        assert f"Message {expected.id} [user]" in joined
+        assert "Other conversation" not in joined
+        assert not provider.chat_history and not provider.prompts
+        assert len(repo.get_messages(current.id)) == 2

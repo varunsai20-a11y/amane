@@ -9,11 +9,14 @@ Captures:
 
 from __future__ import annotations
 
+import argparse
 import ctypes
 import os
 import sys
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 # Preload ICU on Windows
 if sys.platform == "win32":
@@ -47,14 +50,12 @@ from amane.desktop.translation import chunk_subtitle_text, translate_japanese_to
 from amane.desktop.window_manager import WindowManager
 
 
-def run_physical_verification() -> None:
+def run_physical_verification(out_dir: Path) -> None:
     """Execute physical UI workflow and generate high-fidelity screenshots."""
     app = QApplication.instance() or QApplication(sys.argv)
 
-    out_dir = Path(r"C:\Users\varun\.gemini\antigravity-acp\brain\e5aa077d-1898-493d-97cc-87a73a067259")
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    settings = CompanionSettings.load()
+    out_dir.mkdir(parents=True, exist_ok=False)
+    settings = CompanionSettings()
     palette = resolve_theme(settings.theme)
     avatar_mgr = AvatarManager()
     active_profile = avatar_mgr.get_active_profile()
@@ -271,4 +272,12 @@ def run_physical_verification() -> None:
 
 
 if __name__ == "__main__":
-    run_physical_verification()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix="amane-physical-fixture-") as root:
+        variables = {name: str(Path(root) / name.lower()) for name in (
+            "LOCALAPPDATA", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+        )}
+        with patch.dict(os.environ, variables):
+            run_physical_verification(args.output_dir)

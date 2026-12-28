@@ -50,3 +50,16 @@ def test_missing_timing_falls_back_to_latency_and_limits_submitted_frames():
     position = speech.position(15.07)
     assert position.clock == "latency"
     assert 700 < position.frames < 750
+
+
+
+def test_queued_dac_buffers_preserve_current_playback_position():
+    speech = SpeechPlayback(24000, 1920, 480, np.ones(4))
+    timing = SimpleNamespace(currentTime=20, outputBufferDacTime=20.05)
+    speech.submit(0, 480, timing, .05, now=10)
+    speech.submit(480, 960, timing, .05, now=10.02)
+    speech.submit(960, 1440, timing, .05, now=10.04)
+    assert speech.position(10.049) is None
+    assert 0 < speech.position(10.06).frames < 480
+    assert 480 < speech.position(10.08).frames < 960
+    assert 960 < speech.position(10.10).frames < 1440

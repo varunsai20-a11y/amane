@@ -57,11 +57,12 @@ class SpeechPosition:
 
 
 class SpeechPlayback:
-    def __init__(self, rate: int, length: int, frames: int, levels: np.ndarray):
+    def __init__(self, rate: int, length: int, frames: int, levels: np.ndarray, *, cues=()):
         self.identity = next(_ids)
         self.rate, self.length, self.frames, self.levels = rate, length, frames, levels
+        self.cues = tuple(cues)
         self.cancelled = threading.Event()
-        self.anchor = None
+        self.anchors = ()
 
     def submit(self, offset, end, timing, latency, now=None):
         now = time.monotonic() if now is None else now
@@ -69,18 +70,25 @@ class SpeechPlayback:
         current = float(timing.currentTime)
         measured = math.isfinite(dac - current) and dac > 0 and current > 0 and -0.1 <= dac - current <= 2
         delay = max(0.0, dac - current) if measured else latency
-        if self.anchor is None or measured:
-            self.anchor = (now + delay, offset, end, measured)
+        anchors = self.anchors
+        if not anchors or measured:
+            # PortAudio may queue several buffers before any reaches the speaker.
+            # Keep the latest audible anchor and all pending anchors in one snapshot.
+            first = next((i for i in range(len(anchors) - 1, -1, -1)
+                          if anchors[i][0] <= now), 0)
+            self.anchors = (*anchors[first:], (now + delay, offset, end, measured))
         else:
-            base, initial, _, clock = self.anchor
-            self.anchor = (base, initial, end, clock)
+            base, initial, _, clock = anchors[-1]
+            self.anchors = (*anchors[:-1], (base, initial, end, clock))
 
     def position(self, now=None):
-        anchor = self.anchor
-        if anchor is None or self.cancelled.is_set():
+        if self.cancelled.is_set():
+            return None
+        now = time.monotonic() if now is None else now
+        anchor = next((item for item in reversed(self.anchors) if item[0] <= now), None)
+        if anchor is None:
             return None
         base, offset, end, measured = anchor
-        now = time.monotonic() if now is None else now
         frame = offset + math.floor((now - base) * self.rate)
         if frame < 0 or frame >= self.length:
             return None

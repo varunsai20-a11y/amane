@@ -427,7 +427,7 @@ class TestHardenedIntegrityAndPrivacy:
         assert review_svc.verify_snapshot_seal(sealed)["is_verified"] is True
 
         # Malicious modification: attacker alters resolved_value and recalculates public SHA-256
-        sealed.items[0].resolved_value = "attacker@evil.com"
+        sealed.items[0].resolved_value = "attacker@example.invalid"
         sealed.form_values_hash = sealed.compute_canonical_hash()
 
         # Public SHA matches, but cryptographic DPAPI seal verification catches the tampering!

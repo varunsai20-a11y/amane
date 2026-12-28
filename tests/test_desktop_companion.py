@@ -33,7 +33,7 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication
 
@@ -255,7 +255,7 @@ class TestCompanionWindow:
         window.clicked.connect(_on_clicked)
 
         # Simulate click
-        press_ev = QMouseEvent(QMouseEvent.MouseButtonPress, QPoint(50, 50), QPoint(50, 50), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        press_ev = QMouseEvent(QMouseEvent.MouseButtonPress, QPointF(50, 50), QPointF(50, 50), QPointF(50, 50), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
         release_ev = QMouseEvent(QMouseEvent.MouseButtonRelease, QPoint(50, 50), QPoint(50, 50), Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
 
         window.mousePressEvent(press_ev)
@@ -270,14 +270,14 @@ class TestCompanionWindow:
         positions: list[tuple[int, int]] = []
         window.position_changed.connect(lambda x, y: positions.append((x, y)))
 
-        # Simulate drag > 5px
-        press_ev = QMouseEvent(QMouseEvent.MouseButtonPress, QPoint(50, 50), QPoint(50, 50), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
-        move_ev = QMouseEvent(QMouseEvent.MouseMove, QPoint(100, 100), QPoint(100, 100), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
-        release_ev = QMouseEvent(QMouseEvent.MouseButtonRelease, QPoint(100, 100), QPoint(100, 100), Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
-
-        window.mousePressEvent(press_ev)
-        window.mouseMoveEvent(move_ev)
-        window.mouseReleaseEvent(release_ev)
+        # Construct each event immediately before dispatch: Qt shares pointing-device state.
+        for event_type, xy, button, buttons, handler in (
+            (QMouseEvent.MouseButtonPress, 50, Qt.LeftButton, Qt.LeftButton, window.mousePressEvent),
+            (QMouseEvent.MouseMove, 100, Qt.NoButton, Qt.LeftButton, window.mouseMoveEvent),
+            (QMouseEvent.MouseButtonRelease, 100, Qt.LeftButton, Qt.NoButton, window.mouseReleaseEvent),
+        ):
+            point = QPointF(xy, xy)
+            handler(QMouseEvent(event_type, point, point, point, button, buttons, Qt.NoModifier))
 
         assert len(positions) == 1
 

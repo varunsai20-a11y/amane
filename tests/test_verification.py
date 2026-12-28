@@ -175,6 +175,7 @@ def test_lever_requisition_active_and_expired() -> None:
     """Verify Lever active (200) and expired (404) outcomes."""
     # Active
     def handler_active(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["mode"] == "json"
         return httpx.Response(200, json={"id": "lever-1", "text": "Frontend Lead"})
 
     client1 = SafeHttpClient(transport=httpx.MockTransport(handler_active))
@@ -206,6 +207,13 @@ def test_ashby_requisition_active_and_not_in_list() -> None:
 
     # Omitted from active list -> EXPIRED
     assert v.verify_requisition("ashby", "org1", "ashby-999").status == "EXPIRED"
+
+
+
+def test_ashby_missing_job_list_is_not_proof_of_expiration():
+    client = SafeHttpClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={})))
+    verifier = RequisitionVerifier(http_client=client, allow_dns_resolution=False)
+    assert verifier.verify_requisition("ashby", "org1", "ashby-101").status == "UNKNOWN"
 
 
 # ---------------------------------------------------------------------------

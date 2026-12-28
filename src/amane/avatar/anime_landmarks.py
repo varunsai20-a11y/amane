@@ -4,13 +4,16 @@ import hashlib
 import math
 import os
 from pathlib import Path
+import sys
 
 import numpy as np
 
-from amane.avatar.character_store import _read
+from amane.paths import data_dir
 
 MODEL_SHA256 = "eacea92846c14b6dc6c6cc37d3db74fc95d728db1068e9bffe40d9788d5a0388"
 MODEL_SIZE = 38_757_327
+LINUX_MODEL_SHA256 = "e0b0b23d8c56c09185852ed1a80f73b873bef0597bcdd9b9325e906d40baf3aa"
+LINUX_MODEL_SIZE = 38_757_295
 FLIP_PAIRS = ((0, 4), (1, 3), (5, 10), (6, 9), (7, 8), (11, 19),
               (12, 18), (13, 17), (14, 22), (15, 21), (16, 20), (24, 26))
 
@@ -27,6 +30,8 @@ class PortraitEstimate:
 def load_portrait(path):
     from PySide6.QtCore import QBuffer, QIODevice
     from PySide6.QtGui import QImage, QImageReader
+
+    from amane.avatar.character_store import _read
 
     path = Path(path)
     formats = {".png": b"png", ".jpg": b"jpeg", ".jpeg": b"jpeg"}
@@ -109,14 +114,46 @@ def decode(heatmaps, mapping):
     return points * side / 64 + [left, top], scores
 
 
+def _approved_model_digests(platform):
+    digests = {MODEL_SIZE: MODEL_SHA256}
+    if platform == "linux":
+        digests[LINUX_MODEL_SIZE] = LINUX_MODEL_SHA256
+    return digests
+
+
+def _managed_model_path():
+    return data_dir(windows_default="Amane") / "models/anime-landmarks/hrnetv2-w18-op17.onnx"
+
+
+def _read_approved_model(path):
+    from amane.avatar.character_store import _read
+
+    approved = _approved_model_digests(sys.platform)
+    model = _read(path, max(approved))
+    expected_digest = approved.get(len(model))
+    if expected_digest is None or hashlib.sha256(model).hexdigest() != expected_digest:
+        raise ValueError("The managed landmark model checksum does not match.")
+    return model
+
+
+def install_landmark_model(source: Path) -> Path:
+    """Verify and create the managed model without replacing any existing asset."""
+    from amane.avatar.character_store import _publish
+
+    payload = _read_approved_model(source)
+    destination = _managed_model_path()
+    try:
+        _publish(destination, payload)
+    except FileExistsError:
+        if _read_approved_model(destination) != payload:
+            raise FileExistsError("A different approved landmark model is already installed.") from None
+    return destination
+
+
 def estimate(rgb, box, model_path=None):
     import onnxruntime as ort
 
-    root = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Amane"
-    path = Path(model_path) if model_path else root / "models/anime-landmarks/hrnetv2-w18-op17.onnx"
-    model = _read(path, MODEL_SIZE)
-    if len(model) != MODEL_SIZE or hashlib.sha256(model).hexdigest() != MODEL_SHA256:
-        raise ValueError("The managed landmark model checksum does not match.")
+    model = _read_approved_model(Path(model_path) if model_path else _managed_model_path())
     tensor, mapping = prepare(rgb, box)
     options = ort.SessionOptions()
     options.intra_op_num_threads = 2

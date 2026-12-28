@@ -2,9 +2,10 @@
 
 import pytest
 
+from tests.fixtures.test_encryption import disposable_encryption
+
 from amane.storage.career_repository import CareerRepository
 from amane.storage.db import connect_db
-from amane.vault.encryption import WindowsDPAPIEncryptionService
 from amane.vault.service import CVVaultService
 from test_matching import create_synthetic_profile, store_profile_in_vault
 
@@ -13,7 +14,7 @@ from test_matching import create_synthetic_profile, store_profile_in_vault
 def career_repo(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     conn = connect_db(":memory:")
-    encryption = WindowsDPAPIEncryptionService()
+    encryption = disposable_encryption(monkeypatch)
     try:
         repository = CareerRepository(conn, encryption_service=encryption)
         vault = CVVaultService(repository, encryption_service=encryption)

@@ -11,6 +11,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+from amane.paths import data_dir
 import shutil
 import tarfile
 from typing import Any, Callable
@@ -97,11 +98,7 @@ def get_default_models_dir() -> Path:
     if env_dir is not None and env_dir.strip():
         return Path(env_dir.strip())
 
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data is not None and local_app_data.strip():
-        return Path(local_app_data) / "Amane" / "models"
-
-    return Path.home() / ".local" / "share" / "amane" / "models"
+    return data_dir(windows_default=".local/share/amane") / "models"
 
 
 class KWSModelPaths:
@@ -422,8 +419,8 @@ class KWSModelManager:
             except Exception:
                 pass
 
-        # Fallback: simple character/subword mapping
-        return "▁" + " ".join(list(kw_upper))
+        # Invalid fabricated tokens can terminate the native runtime, not raise Python errors.
+        raise KWSModelError("This keyword requires the optional SentencePiece tokenizer; no valid canonical mapping is available.")
 
     @staticmethod
     def compute_sha256(file_path: Path) -> str:

@@ -178,7 +178,7 @@ class RequisitionVerifier:
     def _verify_lever(
         self, board_token: str, requisition_id: str, expected_title: str | None, now: str
     ) -> RequisitionVerificationResult:
-        url = f"https://api.lever.co/v0/postings/{board_token}/{requisition_id}"
+        url = f"https://api.lever.co/v0/postings/{board_token}/{requisition_id}?mode=json"
         try:
             data = self._http.get_json(
                 url,
@@ -342,7 +342,7 @@ class RequisitionVerifier:
                 verified_at=now,
             )
 
-        jobs_list = payload.get("jobs", []) if isinstance(payload, dict) else payload
+        jobs_list = payload.get("jobs") if isinstance(payload, dict) else payload
         if not isinstance(jobs_list, list):
             return RequisitionVerificationResult(
                 status="UNKNOWN",

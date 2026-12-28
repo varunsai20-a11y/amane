@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import subprocess
+import sys
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -132,7 +133,9 @@ class TestSTTConfiguration:
         assert settings.voice_stt_model == "ggml-base"
         assert settings.voice_stt_model_dir is None
         assert settings.voice_stt_language == "auto"
-        assert settings.voice_stt_cpu_threads == 6
+        from amane.config import DEFAULT_VOICE_STT_CPU_THREADS
+
+        assert settings.voice_stt_cpu_threads == DEFAULT_VOICE_STT_CPU_THREADS
         assert settings.voice_stt_timeout_seconds == 45.0
 
     def test_from_env_stt_settings(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -204,8 +207,11 @@ class TestSTTModelManager:
         # 3. LOCALAPPDATA fallback
         monkeypatch.delenv("AMANE_VOICE_STT_MODEL_DIR", raising=False)
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
-        default_dir = get_default_models_dir()
-        assert default_dir == (tmp_path / "localappdata" / "Amane" / "models")
+        if sys.platform == "linux":
+            monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+            assert get_default_models_dir() == tmp_path / "xdg" / "amane" / "models"
+        else:
+            assert get_default_models_dir() == tmp_path / "localappdata" / "Amane" / "models"
 
     def test_known_models_catalog_integrity(self) -> None:
         assert DEFAULT_MODEL_NAME == "ggml-base"
@@ -596,7 +602,7 @@ class TestAudioTranscriptionService:
         assert res.success is False
         assert "not found" in (res.error_message or "")
 
-    def test_successful_transcription_and_temp_file_cleanup(self, tmp_path: Path) -> None:
+    def test_successful_transcription_from_in_memory_wav(self, tmp_path: Path) -> None:
         mock_runtime = MagicMock(spec=WhisperCppRuntime)
         mock_runtime.is_available.return_value = True
 
@@ -605,11 +611,12 @@ class TestAudioTranscriptionService:
         mock_mgr = MagicMock(spec=STTModelManager)
         mock_mgr.validate_model.return_value = mock_model_file
 
-        created_wav_paths: list[Path] = []
+        transcript_dirs: list[Path] = []
 
-        def _mock_transcribe(audio_path: Path, **kwargs: Any) -> dict[str, Any]:
-            created_wav_paths.append(Path(audio_path))
-            assert Path(audio_path).is_file()  # WAV file must exist during inference
+        def _mock_transcribe(audio_path: bytes, output_stem: Path, **kwargs: Any) -> dict[str, Any]:
+            transcript_dirs.append(output_stem.parent)
+            assert audio_path.startswith(b"RIFF")
+            assert not list(output_stem.parent.iterdir())
             return {
                 "text": "Hello, this is Amane.",
                 "language": "en",
@@ -634,9 +641,9 @@ class TestAudioTranscriptionService:
         assert res.has_speech is True
         assert len(res.segments) == 1
 
-        # Verify temporary WAV file was deleted after inference
-        assert len(created_wav_paths) == 1
-        assert not created_wav_paths[0].exists()
+        # Verify the transcript directory was removed after inference.
+        assert len(transcript_dirs) == 1
+        assert not transcript_dirs[0].exists()
 
     def test_temp_file_cleanup_on_exception(self, tmp_path: Path) -> None:
         mock_runtime = MagicMock(spec=WhisperCppRuntime)
@@ -647,10 +654,11 @@ class TestAudioTranscriptionService:
         mock_mgr = MagicMock(spec=STTModelManager)
         mock_mgr.validate_model.return_value = mock_model_file
 
-        created_wav_paths: list[Path] = []
+        transcript_dirs: list[Path] = []
 
-        def _failing_transcribe(audio_path: Path, **kwargs: Any) -> dict[str, Any]:
-            created_wav_paths.append(Path(audio_path))
+        def _failing_transcribe(audio_path: bytes, output_stem: Path, **kwargs: Any) -> dict[str, Any]:
+            transcript_dirs.append(output_stem.parent)
+            assert audio_path.startswith(b"RIFF")
             raise RuntimeExecutionError("Subprocess crashed")
 
         mock_runtime.transcribe.side_effect = _failing_transcribe
@@ -665,9 +673,9 @@ class TestAudioTranscriptionService:
 
         assert res.success is False
         assert "Subprocess crashed" in (res.error_message or "")
-        # Verify temporary WAV file was cleaned up despite exception
-        assert len(created_wav_paths) == 1
-        assert not created_wav_paths[0].exists()
+        # Verify the transcript directory was removed after failure.
+        assert len(transcript_dirs) == 1
+        assert not transcript_dirs[0].exists()
 
 
 # ===========================================================================
@@ -949,3 +957,19 @@ class TestSTTLanguageSelection:
         with pytest.raises(ValueError, match="Unsupported STT language 'xyz'"):
             service.set_language("xyz")
         assert service.language == "auto"
+
+
+
+def test_speech_gate_blocks_non_speech_before_whisper(monkeypatch):
+    import numpy as np
+    from unittest.mock import Mock
+    from amane.voice.transcription_service import AudioTranscriptionService
+    from amane.voice.vad_service import SileroVADService
+
+    monkeypatch.setattr(SileroVADService, "has_speech", lambda *args, **kwargs: False)
+    runtime = Mock()
+    service = AudioTranscriptionService(runtime=runtime, voice_activity_gate=True)
+    result = service.transcribe_audio(np.full(16000, 0.2, dtype=np.float32))
+    assert result.success and not result.has_speech
+    runtime.is_available.assert_not_called()
+    runtime.transcribe.assert_not_called()

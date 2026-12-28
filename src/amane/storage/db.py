@@ -1,6 +1,7 @@
 """SQLite connection and schema foundation for Amane."""
 
 import os
+from amane.paths import data_dir
 from pathlib import Path
 import sqlite3
 
@@ -49,10 +50,7 @@ def get_default_db_path() -> Path:
     Uses %LOCALAPPDATA%\\Amane\\amane.db if LOCALAPPDATA is set and non-empty.
     Otherwise falls back safely to ~/.amane/amane.db.
     """
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data is not None and local_app_data.strip():
-        return Path(local_app_data) / "Amane" / "amane.db"
-    return Path.home() / ".amane" / "amane.db"
+    return data_dir(windows_default=".amane") / "amane.db"
 
 
 def init_db(conn: sqlite3.Connection) -> None:
@@ -83,7 +81,7 @@ def connect_db(
     """
     if db_path is None:
         target_path = get_default_db_path()
-        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         conn_target = str(target_path)
     elif str(db_path) == ":memory:":
         conn_target = ":memory:"

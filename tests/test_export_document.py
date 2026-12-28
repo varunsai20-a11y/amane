@@ -176,7 +176,7 @@ class TestPDFExporter:
         profile = TailoredProfile(
             cv_id="cv-synth-rupee-001",
             name="Vikram Sethi",
-            email="vikram@example.in",
+            email="vikram@example.com",
             summary="Fintech platform engineer managing budgets of ₹50,00,000+ with 99.99% ledger accuracy.",
             skills=["Python", "Ledger Accounting", "High-Throughput APIs"],
         )
@@ -187,8 +187,23 @@ class TestPDFExporter:
         assert pdf_path.exists()
         reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
         extracted = reader.pages[0].extract_text()
-        assert "₹" in extracted
+        assert "₹50,00,000+" in extracted
         assert "Vikram Sethi" in extracted
+
+    def test_pdf_mixed_japanese_english_and_indian_salary(self, tmp_path: Path) -> None:
+        if not get_active_font_info()["details"].get("japanese_fallback"):
+            pytest.skip("No compatible Japanese TrueType fallback available")
+        profile = TailoredProfile(
+            cv_id="cv-synth-multilingual",
+            name="東京 太郎",
+            summary="Data engineer — 給与は年間 ₹12,34,567。日本語の資料を作成。",
+            skills=["Python", "データ分析"],
+        )
+        destination = tmp_path / "multilingual.pdf"
+        PDFExporter().export(profile, destination)
+        text = "".join(page.extract_text() for page in pypdf.PdfReader(destination).pages)
+        for literal in ("東京", "太郎", "Data engineer", "給与は年間", "₹12,34,567", "日本語の資料を作成", "データ分析"):
+            assert literal in text
 
     @pytest.mark.parametrize(
         ("script_name", "candidate_name", "sample_text"),
@@ -208,7 +223,7 @@ class TestPDFExporter:
         profile = TailoredProfile(
             cv_id="cv-synth-complex-001",
             name=candidate_name,
-            email="candidate@example.in",
+            email="candidate@example.com",
             summary=sample_text,
             skills=["Python"],
         )
@@ -358,7 +373,7 @@ class TestDOCXExporter:
         profile = TailoredProfile(
             cv_id="cv-synth-indic-docx-001",
             name="आरव शर्मा (Aarav Sharma)",
-            email="aarav@example.in",
+            email="aarav@example.com",
             summary="Fintech engineer specializing in UPI (वित्तीय प्रणाली) with ₹50,000Cr scale.",
             skills=["Python", "ಕನ್ನಡ ತಂತ್ರಜ್ಞಾನ", "తెలుగు సాఫ్ట్‌వేర్", "தமிழ் மென்பொருள்"],
             work_experience=[

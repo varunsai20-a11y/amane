@@ -1,5 +1,8 @@
 """Amane local-first voice intelligence package."""
 
+from amane.voice.linux_audio import configure_host_audio
+configure_host_audio()
+
 from amane.voice.audio_buffer import AudioBuffer, AudioBufferOverflowError
 from amane.voice.audio_format import (
     DEFAULT_CHANNELS,

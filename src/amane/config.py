@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 import math
 import os
+import sys
 from urllib.parse import urlsplit
 
 from amane.persona import DEFAULT_SYSTEM_PROMPT
@@ -38,7 +39,9 @@ DEFAULT_VOICE_STT_ENABLED = True
 DEFAULT_VOICE_STT_MODEL = "ggml-base"
 DEFAULT_VOICE_STT_MODEL_DIR: str | None = None
 DEFAULT_VOICE_STT_LANGUAGE = "auto"
-DEFAULT_VOICE_STT_CPU_THREADS = 6
+DEFAULT_VOICE_STT_CPU_THREADS = (
+    min(8, len(os.sched_getaffinity(0))) if sys.platform == "linux" else 6
+)
 DEFAULT_VOICE_STT_TIMEOUT_SECONDS = 45.0
 
 # Voice TTS defaults (M3 VOICEVOX Core)
@@ -190,7 +193,7 @@ class Settings:
             - AMANE_VOICE_STT_MODEL: whisper.cpp model identifier (default: ggml-base).
             - AMANE_VOICE_STT_MODEL_DIR: Custom directory storing whisper.cpp models.
             - AMANE_VOICE_STT_LANGUAGE: Spoken language code (default: auto).
-            - AMANE_VOICE_STT_CPU_THREADS: CPU thread count for STT inference (default: 6).
+            - AMANE_VOICE_STT_CPU_THREADS: CPU thread count for STT inference (Linux: up to 8 available CPUs, Windows: 6).
             - AMANE_VOICE_STT_TIMEOUT_SECONDS: STT inference timeout in seconds (default: 30.0).
             - AMANE_VOICE_TTS_ENABLED: Enable or disable TTS speech synthesis (default: true).
             - AMANE_VOICE_TTS_ENGINE: TTS synthesis engine (default: voicevox).

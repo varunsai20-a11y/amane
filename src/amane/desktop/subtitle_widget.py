@@ -186,6 +186,20 @@ class SubtitleWidget(QFrame):
         self._current_chunk_idx += 1
         self._render_current_chunk()
 
+    def show_playback_cue(self, cue) -> None:
+        """Render only the phrase selected by the playback clock."""
+        self._chunk_timer.stop()
+        self._hold_timer.stop()
+        if cue is None:
+            if not self.isHidden() or self.text_label.text():
+                self.clear_subtitles()
+            return
+        if self.isHidden() or self.text_label.text() != cue.text:
+            self.badge_label.setText("ENGLISH SUBTITLES (JA → EN)" if cue.translated else "ENGLISH SUBTITLES")
+            self.text_label.setText(cue.text)
+            self.show()
+            self.chunk_advanced.emit(cue.text)
+
     def clear_subtitles(self) -> None:
         """Immediately clear and hide the subtitle display."""
         self._chunk_timer.stop()

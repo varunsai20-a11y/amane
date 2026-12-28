@@ -7,6 +7,7 @@ Settings, AvatarManager appearance system, and the DesktopBackendBridge.
 from __future__ import annotations
 
 import logging
+import sys
 from typing import Any
 
 from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, Signal, Slot
@@ -100,7 +101,8 @@ class WindowManager(QObject):
 
         # Synchronize initial conversation mode across UI and backend
         init_mode = getattr(self.settings, "conversation_mode", "en")
-        self.set_conversation_mode(init_mode)
+        self.overlay.set_conversation_mode_ui(init_mode)
+        self.tray.set_voice_language(init_mode)
 
     def _connect_signals(self) -> None:
         """Wire up cross-component signals and state synchronization."""
@@ -129,6 +131,7 @@ class WindowManager(QObject):
         self.tray.show_companion_requested.connect(self.show_companion)
         self.tray.hide_companion_requested.connect(self.hide_companion)
         self.tray.toggle_overlay_requested.connect(self.on_global_hotkey)
+        self.tray.voice_settings_requested.connect(self._open_voice_settings)
         self.tray.appearance_dialog_requested.connect(self.open_appearance_dialog)
         self.tray.test_renderer_toggled.connect(
             lambda enabled: self.set_test_renderer(enabled and self._requested_renderer_mode != "mesh")
@@ -148,6 +151,7 @@ class WindowManager(QObject):
         # Backend bridge live events
         self.backend_bridge.state_changed.connect(self.set_state)
         self.backend_bridge.message_received.connect(self._on_backend_message)
+        self._apply_subtitle_settings()
         self.backend_bridge.speech_started.connect(self.overlay.display_subtitles)
         self.backend_bridge.speech_finished.connect(self.overlay.clear_subtitles)
         self.backend_bridge.speech_clock_started.connect(self._speech_timer.start)
@@ -157,7 +161,6 @@ class WindowManager(QObject):
         self.backend_bridge.recording_started.connect(lambda: self.overlay.set_recording_state(True))
         self.backend_bridge.recording_stopped.connect(lambda d: self.overlay.set_recording_state(False))
         self.backend_bridge.conversation_mode_changed.connect(self._on_backend_conversation_mode_changed)
-        self.backend_bridge.voice_language_changed.connect(self._on_backend_voice_language_changed)
         self.backend_bridge.error_occurred.connect(self._on_backend_error)
 
     def _initial_positioning(self) -> None:
@@ -183,18 +186,21 @@ class WindowManager(QObject):
         """Display desktop companion and initialize system tray."""
         self.companion.show()
         self.companion.raise_()
+        self.tray.update_visibility_state(True)
         self.tray.show()
         self.shortcuts.register()
 
     def start(self) -> None:
         """Alias for show() for backward compatibility."""
         self.show()
-        if self.settings.default_character_id:
+        # Linux keeps the saved choice untouched but starts safely in 2D.
+        if self.settings.default_character_id and sys.platform != "linux":
             self.activate_character(self.settings.default_character_id)
 
     def show_companion(self) -> None:
         """Make companion window visible."""
         self.settings.companion_visible = True
+        self.tray.update_visibility_state(True)
         self.companion.show()
         self.companion.raise_()
         self.settings.save()
@@ -204,19 +210,21 @@ class WindowManager(QObject):
         self.overlay.collapse(animate=False)
         self.companion.hide()
         self.settings.companion_visible = False
+        self.tray.update_visibility_state(False)
         self.settings.save()
 
     def toggle_overlay(self) -> None:
         """Toggle assistant interaction overlay with animated expand/collapse."""
+        animate = not self.settings.reduced_motion and not QGuiApplication.platformName().startswith("wayland")
         if self.overlay.is_expanded:
-            self.overlay.collapse(animate=not self.settings.reduced_motion)
+            self.overlay.collapse(animate=animate)
         else:
             screen = self.companion.screen() or QGuiApplication.primaryScreen()
             screen_rect = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
             self.overlay.expand_from(
                 self.companion.geometry(),
                 screen_rect,
-                animate=not self.settings.reduced_motion,
+                animate=animate,
             )
 
     def hide_overlay(self) -> None:
@@ -275,8 +283,6 @@ class WindowManager(QObject):
         """Update conversation mode preference ('en' or 'ja') and synchronize components."""
         clean = "ja" if str(mode).lower() == "ja" else "en"
         self.settings.conversation_mode = clean
-        self.settings.voice_language = clean
-        self.settings.save()
         self.backend_bridge.set_conversation_mode(clean)
         self.overlay.set_conversation_mode_ui(clean)
         if hasattr(self.tray, "set_voice_language"):
@@ -286,8 +292,6 @@ class WindowManager(QObject):
         """Handle conversation mode change emitted by backend."""
         clean = "ja" if str(mode).lower() == "ja" else "en"
         self.settings.conversation_mode = clean
-        self.settings.voice_language = clean
-        self.settings.save()
         self.overlay.set_conversation_mode_ui(clean)
         if hasattr(self.tray, "set_voice_language"):
             self.tray.set_voice_language(clean)
@@ -295,10 +299,6 @@ class WindowManager(QObject):
     def set_voice_language(self, lang: str) -> None:
         """Update voice recognition language / conversation mode preference (alias)."""
         self.set_conversation_mode(lang)
-
-    def _on_backend_voice_language_changed(self, lang: str) -> None:
-        """Handle voice language change emitted by backend (alias)."""
-        self._on_backend_conversation_mode_changed(lang)
 
     def _on_companion_moved(self, x: int, y: int) -> None:
         """Save companion window position to settings on drag completion."""
@@ -430,18 +430,18 @@ class WindowManager(QObject):
             renderer.model_ready.connect(self._on_character_ready)
             renderer.failed.connect(self._on_test_renderer_failed, Qt.ConnectionType.QueuedConnection)
             renderer.replacement_failed.connect(self._on_replacement_failed)
+            if hasattr(renderer, "activated"):
+                renderer.activated.connect(self.on_global_hotkey)
             renderer.start()
         except (ImportError, OSError, RuntimeError) as exc:
             self._show_test_renderer_failure(f"Could not start the 3D renderer: {exc}")
 
     @Slot()
     def _on_test_renderer_ready(self) -> None:
-        from amane.avatar.renderers.webgl_renderer import RendererPhase
-
         renderer = self.sender()
         if (
             self._shutting_down or renderer is None or renderer is not self._test_renderer
-            or renderer.phase != RendererPhase.READY
+            or getattr(renderer.phase, "name", None) != "READY"
         ):
             return
         self._activate_requested_scene(renderer)
@@ -556,6 +556,20 @@ class WindowManager(QObject):
 
     def _on_prompt_submitted(self, prompt: str) -> None:
         """Handle text message submission from overlay."""
+        file_tools = {
+            "/select-python-file": ("/inspect-source", "Python source (*.py *.pyi)"),
+            "/select-document": ("/read-document", "Supported files (*.txt *.md *.csv *.tsv *.pdf *.png *.jpg *.jpeg *.tif *.tiff)"),
+        }
+        if prompt in file_tools:
+            from pathlib import Path
+            from PySide6.QtWidgets import QFileDialog
+
+            command, filters = file_tools[prompt]
+            chosen, _ = QFileDialog.getOpenFileName(self.overlay, "Select one local file", "", filters)
+            if chosen:
+                path = str(Path(chosen).absolute())
+                self.backend_bridge.submit_local_tool(command, path, selected_file=path)
+            return
         self.backend_bridge.submit_text_prompt(prompt)
 
     def _on_mic_clicked(self) -> None:
@@ -605,13 +619,35 @@ class WindowManager(QObject):
         app = QApplication.instance()
         if app:
             app.quit()
+    def _open_voice_settings(self):
+        from amane.desktop.voice_settings import VoiceSettingsDialog
+
+        dialog = VoiceSettingsDialog(self.settings, self.overlay)
+        if dialog.exec():
+            self.backend_bridge.apply_voice_settings()
+            self._apply_subtitle_settings()
+
+    def _apply_subtitle_settings(self):
+        widget = self.overlay.subtitle_widget
+        font = widget.text_label.font()
+        font.setPointSize(self.settings.voice["subtitle_size"])
+        widget.text_label.setFont(font)
+        layout = self.overlay.card.layout()
+        layout.removeWidget(widget)
+        index = 0 if self.settings.voice["subtitle_position"] == "top" else layout.count() - 1
+        layout.insertWidget(max(0, index), widget)
+
     @Slot()
     def _update_speech(self):
         from amane.voice.speech_animation import SpeechPosition
+        from amane.voice.audio_output import AudioOutput
 
         output = self.backend_bridge.audio_output
         position = getattr(output, "speech_position", None)
         playing = output.is_playing
+        if issubclass(type(output), AudioOutput):
+            cue = output.subtitle_at(position, self.settings.voice["subtitle_offset_ms"])
+            self.overlay.subtitle_widget.show_playback_cue(cue if self.settings.voice["subtitles_visible"] else None)
         if not playing:
             self._speech_timer.stop()
         renderer = self._test_renderer if self._active_renderer_mode == "vrm" else None

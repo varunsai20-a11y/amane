@@ -1,4 +1,4 @@
-﻿"""Versioned local VRM profiles alongside Amane's existing 2D avatar library."""
+"""Versioned local VRM profiles alongside Amane's existing 2D avatar library."""
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -7,9 +7,13 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import tempfile
+import threading
+from functools import wraps
 from uuid import uuid4
 
+from amane.paths import data_dir
 from amane.agent.file_access import AgentFileAccess, _absolute_path
 from amane.avatar.vrm_model import MAX_FILE, SEED_SHA256, ValidatedModel, validate_model
 
@@ -44,21 +48,32 @@ def _display_name(value):
 def _directory(path, *, create=False):
     # Windows directory handles deny rename and deletion while this operation
     # runs. Relative opens also reject junctions and other reparse points.
+    path = _absolute_path(str(path))
     if create and not path.exists():
-        with _directory(path.parent, create=True):
-            path.mkdir(exist_ok=True)
+        with _directory(path.parent, create=True) as (files, parent):
+            if sys.platform == "linux":
+                try:
+                    os.mkdir(path.name, 0o700, dir_fd=parent)
+                except FileExistsError:
+                    pass
+                files.canonical(parent, path.parent, directory=True)
+            else:
+                path.mkdir(exist_ok=True)
     with AgentFileAccess()._directory(_absolute_path(str(path)), share=3) as opened:
         yield opened
 
 
 def _read(path, limit):
-    import msvcrt
-
+    path = _absolute_path(str(path))
     with _directory(path.parent) as (files, parent):
         handle = files.child(parent, path.name, directory=False)
         try:
             files.canonical(handle, path, directory=False)
-            fd = msvcrt.open_osfhandle(handle, os.O_BINARY | os.O_RDONLY)
+            if sys.platform == "win32":
+                import msvcrt
+                fd = msvcrt.open_osfhandle(handle, os.O_BINARY | os.O_RDONLY)
+            else:
+                fd = handle
         except BaseException:
             files.close(handle)
             raise
@@ -72,7 +87,49 @@ def _read(path, limit):
     return payload
 
 
+def _publish_linux(path, payload, *, replace=False):
+    path = _absolute_path(str(path))
+    with _directory(path.parent, create=True) as (files, parent):
+        # Create the private draft within the opened directory, never by a
+        # path that might be redirected after validation.
+        name = ".amane-" + uuid4().hex + ".tmp"
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o600, dir_fd=parent)
+        try:
+            with os.fdopen(fd, "wb") as draft:
+                draft.write(payload)
+                draft.flush()
+                os.fsync(draft.fileno())
+                info = os.fstat(draft.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError("Invalid publication draft.")
+            files.canonical(parent, path.parent, directory=True)
+            if replace:
+                # Refuse links and special files; replacement is for existing
+                # metadata only, never a path supplied by that metadata.
+                old = files.child(parent, path.name, directory=False)
+                try:
+                    files.canonical(old, path, directory=False)
+                    if os.fstat(old).st_nlink != 1:
+                        raise ValueError("Hard-linked metadata is prohibited.")
+                finally:
+                    files.close(old)
+                os.replace(name, path.name, src_dir_fd=parent, dst_dir_fd=parent)
+            else:
+                # link is atomic and fails if destination exists, unlike rename.
+                os.link(name, path.name, src_dir_fd=parent, dst_dir_fd=parent,
+                        follow_symlinks=False)
+            files.canonical(parent, path.parent, directory=True)
+        finally:
+            try:
+                os.unlink(name, dir_fd=parent)
+            except FileNotFoundError:
+                pass
+
+
 def _publish(path, payload, *, replace=False):
+    if sys.platform == "linux":
+        return _publish_linux(path, payload, replace=replace)
     with _directory(path.parent, create=True):
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as draft:
             temporary = Path(draft.name)
@@ -89,12 +146,55 @@ def _publish(path, payload, *, replace=False):
             temporary.unlink(missing_ok=True)
 
 
+# Linux supports cooperative serialization of mutations by Amane processes.
+# A process with the same UID can bypass advisory locks; see the threat model.
+_mutation_mutex = threading.RLock()
+_mutation_local = threading.local()
+
+
+def _serialized_mutation(method):
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        if sys.platform != "linux":
+            return method(self, *args, **kwargs)
+        import fcntl
+        root = _absolute_path(str(self.root))
+        key = str(root)
+        with _mutation_mutex:
+            held = getattr(_mutation_local, "held", None)
+            if held is None:
+                held = _mutation_local.held = {}
+            if key in held:
+                return method(self, *args, **kwargs)
+            with _directory(root, create=True) as (files, parent):
+                root_info = os.fstat(parent)
+                if root_info.st_uid != os.geteuid() or root_info.st_mode & 0o022:
+                    raise ValueError("Character store root must be owned and not writable by other users.")
+                fd = os.open(".amane-write.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+                             0o600, dir_fd=parent)
+                try:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+                        raise ValueError("Invalid character store mutation lock.")
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    files.canonical(parent, root, directory=True)
+                    held[key] = True
+                    try:
+                        return method(self, *args, **kwargs)
+                    finally:
+                        held.pop(key, None)
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                finally:
+                    os.close(fd)
+    return guarded
+
+
 class CharacterStore:
     """Manages VRM records and original assets. The image library remains unchanged."""
 
     def __init__(self, root=None):
         self.root = Path(root) if root is not None else (
-            Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Amane" / "characters"
+            data_dir(windows_default="Amane") / "characters"
         )
 
     def directory(self, character_id):
@@ -195,17 +295,33 @@ class CharacterStore:
             raise ValueError("The managed model checksum does not match its character record.")
         return self._licensed(validate_model(payload))
 
-    def add_vivi(self, source, values, name, *, from_portrait=False):
-        from amane.avatar.vivi_appearance import BASE_SHA256, SCHEMA_VERSION, deform_vivi, parameters
+    def _publish_vivi_base(self, source):
+        from amane.avatar.vivi_appearance import BASE_SHA256
 
-        values = parameters(values)
-        model = self._licensed(validate_model(deform_vivi(source, values)))
+        if hashlib.sha256(source).hexdigest() != BASE_SHA256:
+            raise ValueError("The shared Vivi base checksum does not match.")
         path = self.root / VIVI_MODEL_PATH
         try:
             _publish(path, source)
         except FileExistsError:
             if hashlib.sha256(_read(path, MAX_FILE)).hexdigest() != BASE_SHA256:
                 raise ValueError("The shared Vivi base checksum does not match.") from None
+        return path
+
+    @_serialized_mutation
+    def install_vivi_base(self, source_path):
+        """Install the verified creator base without selecting or creating a profile."""
+        source = self.read_vivi_base(source_path)
+        self._licensed(validate_model(source))
+        return self._publish_vivi_base(source)
+
+    @_serialized_mutation
+    def add_vivi(self, source, values, name, *, from_portrait=False):
+        from amane.avatar.vivi_appearance import BASE_SHA256, SCHEMA_VERSION, deform_vivi, parameters
+
+        values = parameters(values)
+        model = self._licensed(validate_model(deform_vivi(source, values)))
+        self._publish_vivi_base(source)
         creator = {"schema_version": 2, "model_location": VIVI_MODEL_PATH,
                    "base_sha256": BASE_SHA256, "appearance_version": SCHEMA_VERSION,
                    "appearance_parameters": values,
@@ -220,6 +336,7 @@ class CharacterStore:
         return self._add(model, source_name=source_name, name=name, character_id=character_id,
                          duplicate_of=duplicate_of)
 
+    @_serialized_mutation
     def _add(self, model, *, source_name, name=None, character_id=None, duplicate_of=None, creator=None):
         if creator is None and character_id is None and duplicate_of is None and any(
             r.get("model_sha256") == model.sha256 for r in self.list_records()
@@ -246,8 +363,12 @@ class CharacterStore:
                          if "thumbnailImage" in model.metadata else None,
             "created_at": now, "modified_at": now,
         }
-        with _directory(self.root, create=True):
-            directory.mkdir()
+        with _directory(self.root, create=True) as (files, parent):
+            if sys.platform == "linux":
+                os.mkdir(directory.name, 0o700, dir_fd=parent)
+                files.canonical(parent, self.root, directory=True)
+            else:
+                directory.mkdir()
         if creator is None:
             _publish(directory / MODEL_PATH, model.data)
         else:
@@ -261,6 +382,7 @@ class CharacterStore:
             raise ValueError("Character metadata exceeds the record limit.")
         _publish(self.directory(record["id"]) / "character.json", data, replace=replace)
 
+    @_serialized_mutation
     def rename(self, character_id, name):
         record = self.record(character_id)
         record.update(display_name=_display_name(name), modified_at=_now())
@@ -279,6 +401,7 @@ class CharacterStore:
         return self.add(model, source_name=Path(MODEL_PATH).name,
                         name=record["display_name"][:93] + " (copy)", duplicate_of=character_id)
 
+    @_serialized_mutation
     def remove(self, character_id):
         record = self.record(character_id)
         directory = self.directory(character_id)
@@ -288,7 +411,10 @@ class CharacterStore:
                 handle = files.child(parent, "character.json", directory=False, delete=True)
                 try:
                     files.canonical(handle, directory / "character.json", directory=False)
-                    files.delete(handle)
+                    if sys.platform == "linux":
+                        files.delete_entry(parent, "character.json", handle)
+                    else:
+                        files.delete(handle)
                 finally:
                     files.close(handle)
             return
@@ -303,10 +429,16 @@ class CharacterStore:
                         meta = files.child(parent, "character.json", directory=False, delete=True)
                         try:
                             files.canonical(meta, directory / "character.json", directory=False)
-                            files.delete(meta)
+                            if sys.platform == "linux":
+                                files.delete_entry(parent, "character.json", meta)
+                            else:
+                                files.delete(meta)
                         finally:
                             files.close(meta)
-                    assets.delete(handle)
+                    if sys.platform == "linux":
+                        assets.delete_entry(asset_parent, "model.vrm", handle)
+                    else:
+                        assets.delete(handle)
                 finally:
                     assets.close(handle)
 

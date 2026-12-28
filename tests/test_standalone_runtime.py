@@ -35,17 +35,24 @@ class TestStandaloneRuntimePaths:
         assert (root / "pyproject.toml").is_file()
         assert (root / "src" / "amane").is_dir()
 
-    def test_pixi_env_dir_resolution(self):
+    def test_pixi_env_dir_resolution(self, tmp_path, monkeypatch):
+        from amane.desktop import launcher
+        monkeypatch.setattr(launcher, "get_project_root", lambda: tmp_path)
+        binary = tmp_path / ".pixi/envs/default" / ("python.exe" if sys.platform == "win32" else "bin/python")
+        binary.parent.mkdir(parents=True)
+        binary.touch()
         env_dir = get_pixi_env_dir()
         assert env_dir.name == "default"
-        assert (env_dir / "python.exe").is_file()
+        assert (env_dir / ("python.exe" if sys.platform == "win32" else "bin/python")).is_file()
 
     def test_pythonw_executable_exists(self):
         pythonw = get_pythonw_executable()
         assert pythonw.is_file()
-        assert pythonw.name in ("pythonw.exe", "python.exe")
+        assert pythonw.name in (("pythonw.exe", "python.exe") if sys.platform == "win32" else ("python", "python3", f"python{sys.version_info.major}.{sys.version_info.minor}"))
 
-    def test_log_dir_creation(self):
+    def test_log_dir_creation(self, tmp_path, monkeypatch):
+        from amane.desktop import launcher
+        monkeypatch.setattr(launcher, "state_dir", lambda: tmp_path)
         log_dir = get_log_dir()
         assert log_dir.is_dir()
         # Verify write permissions
@@ -200,7 +207,9 @@ def test_detached_multiple_launch_reaches_app_and_reports_exit(monkeypatch, tmp_
     monkeypatch.setattr(launcher.subprocess, "Popen", popen)
     assert launcher.launch_detached(["--allow-multiple"]) == 1
     command = popen.call_args.args[0]
-    assert Path(command[0]).name == "pythonw.exe"
+    assert Path(command[0]) == get_pythonw_executable()
+    if sys.platform == "win32":
+        assert Path(command[0]).name == "pythonw.exe"
     assert Path(command[1]).name == "app.py"
     assert command[2:] == ["--allow-multiple"]
     assert "code 7" in capsys.readouterr().out
@@ -216,7 +225,9 @@ def test_desktop_shortcut_generator_targets_canonical_launcher(monkeypatch, tmp_
     assert shortcut_mod.main() == 0
     kwargs = create.call_args.kwargs
     assert kwargs["shortcut_path"] == tmp_path / "Amane.lnk"
-    assert kwargs["target_path"].name == "pythonw.exe"
+    assert kwargs["target_path"] == get_pythonw_executable()
+    if sys.platform == "win32":
+        assert kwargs["target_path"].name == "pythonw.exe"
     assert kwargs["arguments"] == f'"{get_project_root() / "src/amane/desktop/launcher.py"}"'
 
 

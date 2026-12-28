@@ -9,6 +9,7 @@ Guarantees that tool outputs cannot be altered, invented, or summarized away by 
 from __future__ import annotations
 
 import json
+import sys
 from ntpath import basename
 from typing import Any
 
@@ -149,7 +150,7 @@ def _format_process_list(
     slice_items = data[start : start + limit]
     displayed = len(slice_items)
 
-    lines: list[str] = [f"Active Windows Processes (Total: {total}):"]
+    lines: list[str] = [f"Active {'Windows ' if sys.platform == 'win32' else ''}Processes (Total: {total}):"]
     for idx, item in enumerate(slice_items, start=start + 1):
         if isinstance(item, dict):
             pid = item.get("pid", "N/A")
@@ -203,12 +204,13 @@ def _format_file_search(
 
 
 def _format_system_info(data: Any) -> tuple[str, int, int]:
-    """Format Windows system specifications."""
+    """Format system specifications from the actual host."""
     if not isinstance(data, dict):
         return str(data), 1, 1
 
-    lines: list[str] = ["Windows System Specifications:"]
     os_name = data.get("os")
+    heading = "Windows System Specifications:" if str(os_name or "").lower().startswith("windows") else "System Specifications:"
+    lines: list[str] = [heading]
     if os_name:
         lines.append(f"- Operating System: {os_name} ({data.get('machine', 'AMD64')})")
     cpu_m = data.get("cpu_model")
@@ -244,7 +246,7 @@ def _format_system_time(data: Any) -> tuple[str, int, int]:
     if not isinstance(data, dict):
         return str(data), 1, 1
 
-    lines: list[str] = ["Current Windows Host Time & Date:"]
+    lines: list[str] = ["Current Windows Host Time & Date:" if sys.platform == "win32" else "Current Host Time & Date:"]
     date_str = data.get("formatted_date") or data.get("current_date") or data.get("date")
     time_str = data.get("formatted_time") or data.get("local_time") or data.get("current_time") or data.get("time")
     tz_str = data.get("timezone_name") or data.get("timezone") or data.get("tz")
@@ -267,7 +269,7 @@ def _format_battery_status(data: Any) -> tuple[str, int, int]:
     if not isinstance(data, dict):
         return str(data), 1, 1
 
-    lines: list[str] = ["Windows Battery & Power Status:"]
+    lines: list[str] = ["Windows Battery & Power Status:" if sys.platform == "win32" else "Battery & Power Status:"]
     percent = data.get("battery_percent") if "battery_percent" in data else data.get("percent")
     has_battery = data.get("has_battery", percent is not None)
     plugged = data.get("ac_connected") if "ac_connected" in data else data.get("power_plugged")
@@ -308,7 +310,7 @@ def _format_disk_info(data: Any, start_index: int, limit: int) -> tuple[str, int
             return _format_generic_dict(data)
         return str(data), 1, 1
 
-    lines: list[str] = ["Windows Storage Drives:"]
+    lines: list[str] = ["Windows Storage Drives:" if sys.platform == "win32" else "Storage Drives:"]
     for idx, d in enumerate(data, start=1):
         if isinstance(d, dict):
             mount = d.get("drive") or d.get("mountpoint") or d.get("device") or f"Drive {idx}"
@@ -360,7 +362,7 @@ def _format_network_status(data: Any) -> tuple[str, int, int]:
     if not isinstance(data, dict):
         return str(data), 1, 1
 
-    lines: list[str] = ["Windows Network Connectivity:"]
+    lines: list[str] = ["Windows Network Connectivity:" if sys.platform == "win32" else "Network Connectivity:"]
     connected = data.get("is_connected") if "is_connected" in data else data.get("internet_accessible")
     status_str = data.get("status", "Connected" if connected else "Disconnected")
     lines.append(f"- Internet Status: {'Connected' if connected else 'Disconnected'}")

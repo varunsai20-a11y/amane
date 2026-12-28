@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Amane Activate Overlay
+Comment=Activate the running Amane companion overlay
+Exec="/absolute/path/to/amane/.pixi/envs/default/bin/python" "/absolute/path/to/amane/src/amane/desktop/launcher.py" --activate
+Terminal=false
+Categories=Utility;

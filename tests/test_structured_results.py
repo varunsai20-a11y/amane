@@ -110,7 +110,7 @@ class TestStructuredFormatting:
         text, total, displayed = format_tool_result("process_list", processes)
         assert total == 2
         assert displayed == 2
-        assert "Active Windows Processes (Total: 2):" in text
+        assert "Processes (Total: 2):" in text
         assert "1. System Idle Process (PID: 0, Memory: 8 K)" in text
         assert "2. explorer.exe (PID: 4242, Memory: 120,400 K)" in text
 

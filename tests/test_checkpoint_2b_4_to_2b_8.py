@@ -180,7 +180,7 @@ class TestCheckpoint2B4TemporalContext:
             "utc_offset": "+00:00",
         }
         text, total, disp = format_tool_result("get_system_time", data)
-        assert "Current Windows Host Time & Date:" in text
+        assert "Host Time & Date:" in text
         assert now.strftime("%A") in text
 
     def test_desktop_bridge_injects_dynamic_host_temporal_header(self, mock_bridge: DesktopBackendBridge) -> None:
@@ -448,13 +448,14 @@ class TestCheckpoint2B8DesktopIntegrationAndSecurity:
     """Verify complete desktop workflow orchestration and Category C authorization gates."""
 
     def test_category_c_authorization_gate_in_desktop_bridge(self, mock_bridge: DesktopBackendBridge) -> None:
+        mock_bridge._turn_worker.turn = mock_bridge._new_text_turn()
         auth_requests = []
         mock_bridge.authorization_requested.connect(lambda prompt, ctx: auth_requests.append((prompt, ctx)))
 
         # Run authorization in worker thread and approve from test
         def approve_after_signal():
             if wait_until(lambda: len(auth_requests) >= 1, timeout=2.0):
-                mock_bridge.resolve_authorization(True)
+                mock_bridge.resolve_authorization(auth_requests[0][1]["approval_id"], True)
 
         worker = threading.Thread(target=approve_after_signal)
         worker.start()
@@ -474,12 +475,13 @@ class TestCheckpoint2B8DesktopIntegrationAndSecurity:
         assert "Permanently delete critical document" in prompt_txt
 
     def test_category_c_authorization_denial_in_desktop_bridge(self, mock_bridge: DesktopBackendBridge) -> None:
+        mock_bridge._turn_worker.turn = mock_bridge._new_text_turn()
         auth_requests = []
         mock_bridge.authorization_requested.connect(lambda prompt, ctx: auth_requests.append((prompt, ctx)))
 
         def deny_after_signal():
             if wait_until(lambda: len(auth_requests) >= 1, timeout=2.0):
-                mock_bridge.resolve_authorization(False)
+                mock_bridge.resolve_authorization(auth_requests[0][1]["approval_id"], False)
 
         worker = threading.Thread(target=deny_after_signal)
         worker.start()

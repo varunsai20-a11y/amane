@@ -43,7 +43,7 @@ from amane.storage.career_repository import CareerRepository, JobNotFoundError
 from amane.storage.db import connect_db
 from amane.tailoring.service import CVTailoringService
 from amane.vault.service import CVVaultService
-from amane.vault.encryption import WindowsDPAPIEncryptionService
+from amane.vault.encryption import default_encryption_service
 from amane.verification.service import VerificationService
 
 
@@ -57,10 +57,10 @@ def _resolve_career_repo(repository: Any) -> CareerRepository:
     except TypeError:
         pass
     if hasattr(repository, "_conn"):
-        enc = WindowsDPAPIEncryptionService()
+        enc = default_encryption_service()
         return repo_cls(repository._conn, encryption_service=enc)
     conn = connect_db()
-    enc = WindowsDPAPIEncryptionService()
+    enc = default_encryption_service()
     return repo_cls(conn, encryption_service=enc)
 
 
@@ -85,6 +85,7 @@ def handle_jobs_command(
     if not args:
         print_fn("Usage: /jobs <command>")
         print_fn("Commands:")
+        print_fn("  /jobs discover <greenhouse|lever|ashby> <company> [limit]    Add public postings for review")
         print_fn("  /jobs verify <job_id>              Verify employer requisition and posting status")
         print_fn("  /jobs show <job_id>                Display job posting details and verification status")
         print_fn("  /jobs match <job_id> [--explain]   Score job against master CV profile")
@@ -102,6 +103,41 @@ def handle_jobs_command(
 
     subcmd = args[0].lower()
     career_repo = _resolve_career_repo(repository)
+
+    if subcmd == "discover":
+        usage = "Usage: /jobs discover <greenhouse|lever|ashby> <company> [limit from 1 to 20]"
+        if len(args) not in {3, 4} or args[1].lower() not in {"greenhouse", "lever", "ashby"}:
+            print_fn(usage)
+            return
+        try:
+            limit = int(args[3]) if len(args) == 4 else 5
+        except ValueError:
+            print_fn(usage)
+            return
+        if not 1 <= limit <= 20:
+            print_fn(usage)
+            return
+        from amane.discovery.base import DiscoveryError
+        from amane.discovery.models import SearchCriteria
+        from amane.discovery.service import JobDiscoveryService
+
+        try:
+            summary = JobDiscoveryService(career_repo).discover_and_persist(
+                args[1], args[2], criteria=SearchCriteria(limit=limit)
+            )
+        except DiscoveryError as error:
+            print_fn(f"Public job discovery failed: {error}")
+            return
+        print_fn(f"Public postings fetched: {summary.total_fetched}. New: {summary.created_count}. "
+                 f"Seen again or updated: {summary.re_observed_count + summary.updated_count}. "
+                 f"Failed: {summary.failed_count}.")
+        for job_id in summary.job_ids:
+            job = career_repo.get_job_posting(job_id)
+            if job is not None:
+                print_fn(f"- {job.title} | {job.location} | {job.id} | {job.canonical_url or job.source_url}")
+        if summary.job_ids:
+            print_fn("To confirm a current requisition, run /jobs verify <job_id>.")
+        return
 
     # -------------------------------------------------------------------------
     # 1. VERIFY

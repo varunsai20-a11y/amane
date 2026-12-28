@@ -254,12 +254,13 @@ def test_lever_adapter_success() -> None:
     ]
 
     def handler(request: httpx.Request) -> httpx.Response:
+        assert dict(request.url.params) == {"mode": "json", "limit": "3"}
         return httpx.Response(200, json=mock_payload)
 
     http_client = SafeHttpClient(transport=httpx.MockTransport(handler))
     provider = LeverJobSourceProvider(http_client=http_client, allow_dns_resolution=False)
 
-    records = provider.discover_jobs("exampleco")
+    records = provider.discover_jobs("exampleco", SearchCriteria(limit=3))
     assert len(records) == 1
     rec = records[0]
     assert rec.external_job_id == "lever-job-001"
@@ -293,7 +294,8 @@ def test_ashby_adapter_success() -> None:
                 },
                 "descriptionHtml": "<p>Develop machine learning pipelines.</p>",
                 "publishedAt": "2026-11-05T12:00:00Z",
-            }
+            },
+            {"id": "unlisted-job", "isListed": False},
         ]
     }
 
@@ -670,3 +672,23 @@ def test_observation_pruning_policy(repo: CareerRepository) -> None:
 
     # Verify job posting is completely intact
     assert repo.get_job_posting(job.id) is not None
+
+
+def test_http_body_cap_stops_stream_before_fetching_remaining_chunks():
+    from amane.discovery.base import DiscoveryPayloadError
+
+    seen = []
+
+    class Fragmented(httpx.SyncByteStream):
+        def __iter__(self):
+            for chunk in (b"abcd", b"efgh", b"unused"):
+                seen.append(chunk)
+                yield chunk
+
+    client = SafeHttpClient(
+        max_response_bytes=6,
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=Fragmented())),
+    )
+    with pytest.raises(DiscoveryPayloadError):
+        client.get_raw("https://example.com/public", {"example.com"}, allow_dns_resolution=False)
+    assert seen == [b"abcd", b"efgh"]

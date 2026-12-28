@@ -177,6 +177,7 @@ def test_desktop_bridge_recovers_after_transcription_failure(tmp_path: Path):
     repo = ConversationRepository(conn, own_connection=False)
     mock_provider = MagicMock()
     mock_provider.chat.return_value = "はい、天音です。"
+    mock_provider.stream_chat = None
 
     # Service that fails on first call, succeeds on second call
     mock_runtime = create_autospec(WhisperCppRuntime, instance=True)
@@ -199,9 +200,12 @@ def test_desktop_bridge_recovers_after_transcription_failure(tmp_path: Path):
     mock_session.start_recording = MagicMock()
     mock_session.stop_recording = MagicMock(return_value=np.ones(16000, dtype=np.float32) * 0.1)
 
+    from amane.desktop.settings import CompanionSettings
+
     bridge = DesktopBackendBridge(
         repository=repo,
         provider=mock_provider,
+        companion_settings=CompanionSettings(custom_settings_path=tmp_path / "settings.json"),
         session_manager=mock_session,
         transcription_service=stt_service,
     )

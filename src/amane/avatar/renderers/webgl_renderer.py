@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import sys
 from uuid import uuid4
 
 from PySide6.QtCore import QBuffer, QCoreApplication, QIODevice, Qt, QThread, QTimer, QUrl, Signal
@@ -41,6 +42,23 @@ _TRANSITIONS = {
     "AMANE_SCENE_INIT_FAILED": "WebGL2 or scene initialisation failed.",
     "AMANE_SCENE_CONTEXT_LOST": "The WebGL context was lost.",
 }
+
+
+# Conservative startup reserve; this is not a limit on GPU memory or peak RSS.
+LINUX_RENDERER_MIN_AVAILABLE_BYTES = 1024 ** 3
+
+
+def _linux_renderer_headroom_issue() -> str | None:
+    if sys.platform != "linux":
+        return None
+    try:
+        import psutil
+        available = psutil.virtual_memory().available
+    except (ImportError, OSError, AttributeError) as exc:
+        return f"Cannot check available system memory before starting 3D: {exc}"
+    if available < LINUX_RENDERER_MIN_AVAILABLE_BYTES:
+        return "At least 1 GiB of available system memory is required to start 3D."
+    return None
 
 
 def _unsafe_webengine_configuration() -> bool:
@@ -309,6 +327,10 @@ class WebGLTestRenderer(BaseCharacterRenderer):
         if self.phase != RendererPhase.UNINITIALISED:
             return
         self.phase = RendererPhase.LOADING
+        headroom_issue = _linux_renderer_headroom_issue()
+        if headroom_issue:
+            self._fail(headroom_issue)
+            return
         if _unsafe_webengine_configuration():
             self._fail("Remove WebEngine sandbox, security, or remote-debugging overrides and restart Amane.")
             return
@@ -419,6 +441,7 @@ class WebGLTestRenderer(BaseCharacterRenderer):
             "accent": color.name(),
             "reduceMotion": self._reduced_motion,
             "visible": self.isVisible(),
+            "limitFrameRate": os.environ.get("AMANE_VRM_FPS_LIMIT") == "30",
         })
         self._page.runJavaScript(f"window.amaneScene?.update({payload})")
 

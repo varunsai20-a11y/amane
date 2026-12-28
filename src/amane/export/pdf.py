@@ -5,14 +5,14 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 from typing import Any
-import xml.sax.saxutils as saxutils
+from xml.sax.saxutils import quoteattr
 
 from reportlab.lib.colors import HexColor
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer
+from reportlab.platypus import HRFlowable, Paragraph as ReportLabParagraph, SimpleDocTemplate, Spacer
 
-from amane.export.fonts import ensure_fonts_registered, get_active_font_info, verify_text_renderable
+from amane.export.fonts import ensure_fonts_registered, get_active_font_info, pdf_text_markup, verify_text_renderable
 from amane.tailoring.models import TailoredProfile
 
 
@@ -20,8 +20,13 @@ def _clean_text(text: Any) -> str:
     """Sanitize and escape text for safe inclusion in ReportLab Paragraph XML."""
     if text is None:
         return ""
-    s = str(text).strip()
-    return saxutils.escape(s)
+    return pdf_text_markup(str(text).strip())
+
+
+def _paragraph(text: str, style: ParagraphStyle) -> ReportLabParagraph:
+    if '<font name="AmaneJapaneseFallback">' in text:
+        style = style.clone(f"{style.name}CJK", wordWrap="CJK")
+    return ReportLabParagraph(text, style)
 
 
 def _iter_profile_strings(profile: TailoredProfile):
@@ -204,17 +209,18 @@ class PDFExporter:
 
         # 1. Header: Name & Contact Details
         name_text = _clean_text(profile.name) or "Candidate Profile"
-        story.append(Paragraph(name_text, self.name_style))
+        story.append(_paragraph(name_text, self.name_style))
 
         contact_parts: list[str] = []
         if profile.email:
             email_clean = _clean_text(profile.email)
-            contact_parts.append(f'<link href="mailto:{email_clean}">{email_clean}</link>')
+            email_href = quoteattr("mailto:" + profile.email.strip())
+            contact_parts.append(f'<link href={email_href}>{email_clean}</link>')
         if profile.phone:
             contact_parts.append(_clean_text(profile.phone))
 
         if contact_parts:
-            story.append(Paragraph(" &bull; ".join(contact_parts), self.contact_style))
+            story.append(_paragraph(" &bull; ".join(contact_parts), self.contact_style))
         else:
             story.append(Spacer(1, 4))
 
@@ -232,9 +238,9 @@ class PDFExporter:
         # 2. Professional Summary
         if profile.summary and profile.summary.strip():
             sections_included.append("summary")
-            story.append(Paragraph("PROFESSIONAL SUMMARY", self.section_heading_style))
+            story.append(_paragraph("PROFESSIONAL SUMMARY", self.section_heading_style))
             add_divider()
-            story.append(Paragraph(_clean_text(profile.summary), self.body_style))
+            story.append(_paragraph(_clean_text(profile.summary), self.body_style))
             story.append(Spacer(1, 4))
 
         # 3. Technical Skills
@@ -242,10 +248,10 @@ class PDFExporter:
             clean_skills = [s.strip() for s in profile.skills if s and s.strip()]
             if clean_skills:
                 sections_included.append("skills")
-                story.append(Paragraph("TECHNICAL SKILLS", self.section_heading_style))
+                story.append(_paragraph("TECHNICAL SKILLS", self.section_heading_style))
                 add_divider()
                 skills_text = _clean_text(", ".join(clean_skills))
-                story.append(Paragraph(skills_text, self.body_style))
+                story.append(_paragraph(skills_text, self.body_style))
                 story.append(Spacer(1, 4))
 
         # 4. Work Experience
@@ -253,7 +259,7 @@ class PDFExporter:
             clean_exp = [w for w in profile.work_experience if isinstance(w, dict) and w]
             if clean_exp:
                 sections_included.append("work_experience")
-                story.append(Paragraph("WORK EXPERIENCE", self.section_heading_style))
+                story.append(_paragraph("WORK EXPERIENCE", self.section_heading_style))
                 add_divider()
                 for exp in clean_exp:
                     title = _clean_text(exp.get("title") or exp.get("role") or "")
@@ -265,18 +271,18 @@ class PDFExporter:
                     if company:
                         title_line = f"{title_line} &mdash; <i>{company}</i>" if title_line else f"<i>{company}</i>"
                     if title_line:
-                        story.append(Paragraph(title_line, self.item_title_style))
+                        story.append(_paragraph(title_line, self.item_title_style))
 
                     sub_parts = [p for p in (date_info, loc) if p]
                     if sub_parts:
-                        story.append(Paragraph(" | ".join(sub_parts), self.item_sub_style))
+                        story.append(_paragraph(" | ".join(sub_parts), self.item_sub_style))
 
                     bullets = exp.get("bullets", [])
                     if isinstance(bullets, list):
                         for b in bullets:
                             if b and str(b).strip():
                                 b_text = _clean_text(b)
-                                story.append(Paragraph(f"&bull;&nbsp;&nbsp;{b_text}", self.bullet_style))
+                                story.append(_paragraph(f"&bull;&nbsp;&nbsp;{b_text}", self.bullet_style))
                 story.append(Spacer(1, 4))
 
         # 5. Internships
@@ -284,7 +290,7 @@ class PDFExporter:
             clean_intern = [i for i in profile.internships if isinstance(i, dict) and i]
             if clean_intern:
                 sections_included.append("internships")
-                story.append(Paragraph("INTERNSHIPS", self.section_heading_style))
+                story.append(_paragraph("INTERNSHIPS", self.section_heading_style))
                 add_divider()
                 for intern in clean_intern:
                     role = _clean_text(intern.get("role") or intern.get("title") or "")
@@ -295,16 +301,16 @@ class PDFExporter:
                     if company:
                         title_line = f"{title_line} &mdash; <i>{company}</i>" if title_line else f"<i>{company}</i>"
                     if title_line:
-                        story.append(Paragraph(title_line, self.item_title_style))
+                        story.append(_paragraph(title_line, self.item_title_style))
                     if date_info:
-                        story.append(Paragraph(date_info, self.item_sub_style))
+                        story.append(_paragraph(date_info, self.item_sub_style))
 
                     bullets = intern.get("bullets", [])
                     if isinstance(bullets, list):
                         for b in bullets:
                             if b and str(b).strip():
                                 b_text = _clean_text(b)
-                                story.append(Paragraph(f"&bull;&nbsp;&nbsp;{b_text}", self.bullet_style))
+                                story.append(_paragraph(f"&bull;&nbsp;&nbsp;{b_text}", self.bullet_style))
                 story.append(Spacer(1, 4))
 
         # 6. Projects
@@ -312,7 +318,7 @@ class PDFExporter:
             clean_proj = [p for p in profile.projects if isinstance(p, dict) and p]
             if clean_proj:
                 sections_included.append("projects")
-                story.append(Paragraph("PROJECTS", self.section_heading_style))
+                story.append(_paragraph("PROJECTS", self.section_heading_style))
                 add_divider()
                 for proj in clean_proj:
                     p_name = _clean_text(proj.get("name") or proj.get("title") or "")
@@ -323,18 +329,18 @@ class PDFExporter:
                     p_header = f"<b>{p_name}</b>"
                     if tech_clean:
                         p_header += f" | <i>{tech_clean}</i>"
-                    story.append(Paragraph(p_header, self.item_title_style))
+                    story.append(_paragraph(p_header, self.item_title_style))
 
                     desc = proj.get("description")
                     if desc and str(desc).strip():
-                        story.append(Paragraph(_clean_text(desc), self.body_style))
+                        story.append(_paragraph(_clean_text(desc), self.body_style))
 
                     bullets = proj.get("bullets", [])
                     if isinstance(bullets, list):
                         for b in bullets:
                             if b and str(b).strip():
                                 b_text = _clean_text(b)
-                                story.append(Paragraph(f"&bull;&nbsp;&nbsp;{b_text}", self.bullet_style))
+                                story.append(_paragraph(f"&bull;&nbsp;&nbsp;{b_text}", self.bullet_style))
                 story.append(Spacer(1, 4))
 
         # 7. Education
@@ -342,7 +348,7 @@ class PDFExporter:
             clean_edu = [e for e in profile.education if isinstance(e, dict) and e]
             if clean_edu:
                 sections_included.append("education")
-                story.append(Paragraph("EDUCATION", self.section_heading_style))
+                story.append(_paragraph("EDUCATION", self.section_heading_style))
                 add_divider()
                 for edu in clean_edu:
                     deg = _clean_text(edu.get("degree") or "")
@@ -357,7 +363,7 @@ class PDFExporter:
                     if inst:
                         deg_line = f"{deg_line} &mdash; <i>{inst}</i>" if deg_line else f"<i>{inst}</i>"
                     if deg_line:
-                        story.append(Paragraph(deg_line, self.item_title_style))
+                        story.append(_paragraph(deg_line, self.item_title_style))
 
                     meta_parts: list[str] = []
                     if grad_year:
@@ -365,7 +371,7 @@ class PDFExporter:
                     if cgpa is not None:
                         meta_parts.append(f"CGPA: {cgpa}")
                     if meta_parts:
-                        story.append(Paragraph(" | ".join(meta_parts), self.item_sub_style))
+                        story.append(_paragraph(" | ".join(meta_parts), self.item_sub_style))
                 story.append(Spacer(1, 4))
 
         # 8. Certifications
@@ -373,10 +379,10 @@ class PDFExporter:
             clean_certs = [c.strip() for c in profile.certifications if c and c.strip()]
             if clean_certs:
                 sections_included.append("certifications")
-                story.append(Paragraph("CERTIFICATIONS", self.section_heading_style))
+                story.append(_paragraph("CERTIFICATIONS", self.section_heading_style))
                 add_divider()
                 for cert in clean_certs:
-                    story.append(Paragraph(f"&bull;&nbsp;&nbsp;{_clean_text(cert)}", self.bullet_style))
+                    story.append(_paragraph(f"&bull;&nbsp;&nbsp;{_clean_text(cert)}", self.bullet_style))
                 story.append(Spacer(1, 4))
 
         # 9. Achievements
@@ -384,10 +390,10 @@ class PDFExporter:
             clean_ach = [a.strip() for a in profile.achievements if a and a.strip()]
             if clean_ach:
                 sections_included.append("achievements")
-                story.append(Paragraph("HONORS & ACHIEVEMENTS", self.section_heading_style))
+                story.append(_paragraph("HONORS & ACHIEVEMENTS", self.section_heading_style))
                 add_divider()
                 for ach in clean_ach:
-                    story.append(Paragraph(f"&bull;&nbsp;&nbsp;{_clean_text(ach)}", self.bullet_style))
+                    story.append(_paragraph(f"&bull;&nbsp;&nbsp;{_clean_text(ach)}", self.bullet_style))
                 story.append(Spacer(1, 4))
 
         doc.build(story)

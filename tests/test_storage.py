@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import sqlite3
+import sys
 from unittest.mock import patch
 import pytest
 
@@ -13,6 +14,7 @@ from amane.storage.db import (
 )
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows LOCALAPPDATA behavior")
 def test_default_db_path_when_localappdata_set(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify get_default_db_path uses %LOCALAPPDATA%\\Amane\\amane.db when set."""
     custom_appdata = r"C:\CustomPath\AppData\Local"
@@ -22,6 +24,7 @@ def test_default_db_path_when_localappdata_set(monkeypatch: pytest.MonkeyPatch) 
     assert resolved == Path(custom_appdata) / "Amane" / "amane.db"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows LOCALAPPDATA behavior")
 def test_default_db_path_when_localappdata_absent(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify get_default_db_path falls back to ~/.amane/amane.db when LOCALAPPDATA is absent."""
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
@@ -30,6 +33,7 @@ def test_default_db_path_when_localappdata_absent(monkeypatch: pytest.MonkeyPatc
     assert resolved == Path.home() / ".amane" / "amane.db"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows LOCALAPPDATA behavior")
 def test_default_db_path_when_localappdata_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify get_default_db_path falls back to ~/.amane/amane.db when LOCALAPPDATA is empty or spaces."""
     monkeypatch.setenv("LOCALAPPDATA", "")

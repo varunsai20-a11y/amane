@@ -7,6 +7,7 @@ device selection, and graceful recovery from device errors.
 from __future__ import annotations
 
 import threading
+import sys
 import time
 import logging
 from typing import Any
@@ -48,13 +49,21 @@ class AudioOutput:
         self._stop_event = threading.Event()
         self._playback_thread: threading.Thread | None = None
         self._speech: SpeechPlayback | None = None
+        self.last_speech_metrics: dict | None = None
 
     @property
     def speech_position(self):
         speech = self._speech
         return speech.position() if speech is not None else None
 
-    def play_speech(self, audio_data: np.ndarray, sample_rate: int, *, cancelled=None) -> None:
+    def subtitle_at(self, position, offset_ms=0):
+        speech = self._speech
+        if position is None or speech is None or position.identity != speech.identity:
+            return None
+        frame = position.frames - round(position.rate * offset_ms / 1000)
+        return next((cue for cue in speech.cues if cue.start_frame <= frame < cue.end_frame), None)
+
+    def play_speech(self, audio_data: np.ndarray, sample_rate: int, *, cancelled=None, cues=()) -> None:
         """Play desktop speech with callback timing. Analysis runs on the caller's speech worker."""
         validate_sample_rate(sample_rate)
         mono = ensure_float32(audio_data)
@@ -62,24 +71,42 @@ class AudioOutput:
             mono = ensure_mono(mono)
         if not mono.size:
             return
+        # Leave headroom for the output device's sample-rate conversion without
+        # compressing speech or changing a quiet voice's configured volume.
+        if sys.platform == "linux":
+            mono = np.nan_to_num(mono, nan=0, posinf=1, neginf=-1)
+            peak = float(np.max(np.abs(mono)))
+            if peak > 0.89:
+                mono *= 0.89 / peak
         frames, levels = analyze_energy(mono, sample_rate)
         if cancelled is not None and cancelled.is_set():
             return
         self.stop()
         device = self._device_manager.resolve_output_device(self.device)
-        speech = SpeechPlayback(sample_rate, len(mono), frames, levels)
+        speech = SpeechPlayback(sample_rate, len(mono), frames, levels, cues=cues)
         finished = threading.Event()
         offset = 0
         latency = 0.03
+        underflows = 0
+        callbacks = 0
+        largest_gap = 0.0
+        previous_callback = None
 
         def callback(out, count, timing, _status):
-            nonlocal offset
-            if speech.cancelled.is_set():
+            nonlocal offset, underflows, callbacks, largest_gap, previous_callback
+            now = time.monotonic()
+            if previous_callback is not None:
+                largest_gap = max(largest_gap, now - previous_callback)
+            previous_callback = now
+            callbacks += 1
+            underflows += int(bool(_status.output_underflow))
+            if speech.cancelled.is_set() or (cancelled is not None and cancelled.is_set()):
+                speech.cancelled.set()
                 raise self._sd.CallbackAbort
             end = min(offset + count, len(mono))
             out.fill(0)
             out[:end - offset, 0] = mono[offset:end]
-            speech.submit(offset, end, timing, latency)
+            speech.submit(offset, end, timing, latency, now=now)
             offset = end
             if end == len(mono):
                 raise self._sd.CallbackStop
@@ -87,29 +114,43 @@ class AudioOutput:
         def worker():
             nonlocal latency
             try:
+                # A small extra queue absorbs scheduler jitter without tying
+                # cancellation to the length of the queued utterance.
+                options = {"latency": 0.110} if sys.platform == "linux" else {}
                 stream = self._sd.OutputStream(
                     device=device, samplerate=sample_rate, channels=1, dtype="float32",
-                    callback=callback, finished_callback=finished.set,
+                    callback=callback, finished_callback=finished.set, **options,
                 )
                 latency = max(0, min(2, float(stream.latency)))
                 with stream:
                     while not finished.wait(0.01):
-                        if speech.cancelled.is_set():
+                        if speech.cancelled.is_set() or (cancelled is not None and cancelled.is_set()):
+                            speech.cancelled.set()
                             stream.abort()
                             break
                         if not stream.active:
                             break
+                    if (offset < len(mono) and not speech.cancelled.is_set()
+                            and not (cancelled is not None and cancelled.is_set())):
+                        logger.warning("Speech output ended after %d of %d frames", offset, len(mono))
             except Exception:
                 logger.exception("Desktop speech output failed")
             finally:
                 with self._lock:
                     if self._speech is speech:
+                        self.last_speech_metrics = {
+                            "sample_rate": sample_rate, "submitted_frames": offset,
+                            "total_frames": len(mono), "callbacks": callbacks,
+                            "underflows": underflows, "latency_seconds": latency,
+                            "largest_callback_gap_seconds": largest_gap,
+                        }
                         self._speech = None
                         self._is_playing = False
 
         with self._lock:
             if cancelled is not None and cancelled.is_set():
                 return
+            self.last_speech_metrics = None
             self._speech = speech
             self._is_playing = True
             self._playback_thread = threading.Thread(target=worker, name="AmaneSpeechPlayback", daemon=True)

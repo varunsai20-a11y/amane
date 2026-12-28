@@ -5,7 +5,7 @@ Tests:
 2. Structured Q&A generation: profile facts strictly grounded, logistics NEVER fabricated or guessed.
 3. Candidate Q&A updates: provenance transitions to user_input and classification to GROUNDED.
 4. Grounded cover letter and recruiter message generation.
-5. Zero plaintext candidate content in SQLite: manifest, letters, answers, and attachment paths encrypted via DPAPI.
+5. Zero plaintext candidate content in SQLite: manifest, letters, answers, and attachment paths encrypted by the platform vault.
 6. Package assembly integrity: rejects inactive jobs, missing master CV, unapproved or stale tailored drafts.
 7. Attachment validation: disk byte SHA-256 hash checking, file existence, and reparse-point rejection.
 8. Unresolved question tracking: packages with pending mandatory inputs report is_ready_for_review=False.
@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
+import sys
 from typing import Any
 import pytest
 
@@ -45,12 +47,21 @@ from amane.vault.encryption import WindowsDPAPIEncryptionService
 
 
 @pytest.fixture
-def test_db(tmp_path: Path):
+def test_db(tmp_path: Path, monkeypatch):
     """Set up an in-memory SQLite database with full career schema migrations applied."""
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
-    enc_service = WindowsDPAPIEncryptionService()
+    if sys.platform == "win32":
+        enc_service = WindowsDPAPIEncryptionService()
+    elif sys.platform == "linux":
+        from amane.vault.linux_encryption import SecretServiceEncryption
+
+        enc_service = SecretServiceEncryption()
+        ephemeral_key = os.urandom(32)
+        monkeypatch.setattr(enc_service, "_key", lambda *, create: ephemeral_key)
+    else:
+        pytest.skip("No package encryption adapter for this platform")
     apply_migrations(conn, encryption_service=enc_service)
     repo = CareerRepository(conn, encryption_service=enc_service)
     yield conn, repo, enc_service
@@ -297,7 +308,7 @@ def test_cover_letter_and_recruiter_message_grounding(populated_env):
 
 
 # ===========================================================================
-# 4. DPAPI Encrypted Persistence & Zero Plaintext in SQLite
+# 4. Encrypted Persistence & Zero Plaintext in SQLite
 # ===========================================================================
 
 

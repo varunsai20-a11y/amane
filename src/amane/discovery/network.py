@@ -12,6 +12,7 @@ import httpcore
 import httpx
 
 from amane.discovery.base import (
+    DiscoveryError,
     DiscoveryHTTPError,
     DiscoveryNetworkError,
     DiscoveryPayloadError,
@@ -300,71 +301,62 @@ class SafeHttpClient:
                 )
 
                 try:
-                    response = client.get(current_url, headers=req_headers)
-                except (httpx.ConnectTimeout, httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout) as exc:
+                    with client.stream("GET", current_url, headers=req_headers) as response:
+                        if response.is_redirect:
+                            redirect_count += 1
+                            if redirect_count > self.max_redirects:
+                                raise DiscoverySecurityError(
+                                    f"Redirect limit ({self.max_redirects}) exceeded while fetching '{url}'."
+                                )
+                            location = response.headers.get("Location")
+                            if not location:
+                                raise DiscoveryPayloadError(
+                                    f"Redirect status {response.status_code} received without Location header."
+                                )
+                            current_url = urllib.parse.urljoin(current_url, location)
+                            continue
+
+                        if response.status_code == 429:
+                            try:
+                                retry_after = float(response.headers.get("Retry-After", ""))
+                            except ValueError:
+                                retry_after = None
+                            raise DiscoveryRateLimitError(
+                                f"Rate limit exceeded (HTTP 429) for '{current_url}'.", retry_after=retry_after
+                            )
+
+                        if response.status_code >= 400:
+                            preview = next(response.iter_bytes(chunk_size=500), b"")
+                            raise DiscoveryHTTPError(
+                                f"HTTP {response.status_code} error from '{current_url}'.",
+                                status_code=response.status_code,
+                                response_body=preview.decode(response.encoding or "utf-8", "replace") or None,
+                            )
+
+                        try:
+                            content_length = int(response.headers.get("Content-Length", "0"))
+                        except ValueError:
+                            content_length = 0
+                        if content_length > self.max_response_bytes:
+                            raise DiscoveryPayloadError(
+                                f"Response Content-Length {content_length} bytes exceeds {self.max_response_bytes} limit."
+                            )
+                        payload = bytearray()
+                        for chunk in response.iter_bytes(chunk_size=min(16384, self.max_response_bytes + 1)):
+                            if len(payload) + len(chunk) > self.max_response_bytes:
+                                raise DiscoveryPayloadError(
+                                    f"Response payload size exceeds maximum {self.max_response_bytes} bytes."
+                                )
+                            payload.extend(chunk)
+                        return bytes(payload)
+                except DiscoveryError:
+                    raise
+                except httpx.TimeoutException as exc:
                     raise DiscoveryTimeoutError(f"HTTP request timed out for '{current_url}': {exc}") from exc
                 except httpx.NetworkError as exc:
                     raise DiscoveryNetworkError(f"Network transport error for '{current_url}': {exc}") from exc
                 except Exception as exc:
                     raise DiscoveryNetworkError(f"Unexpected network failure for '{current_url}': {exc}") from exc
-
-                if response.is_redirect:
-                    redirect_count += 1
-                    if redirect_count > self.max_redirects:
-                        raise DiscoverySecurityError(
-                            f"Redirect limit ({self.max_redirects}) exceeded while fetching '{url}'."
-                        )
-
-                    location = response.headers.get("Location")
-                    if not location:
-                        raise DiscoveryPayloadError(
-                            f"Redirect status {response.status_code} received without Location header."
-                        )
-
-                    redirect_url = urllib.parse.urljoin(current_url, location)
-                    current_url = redirect_url
-                    continue
-
-                if response.status_code == 429:
-                    retry_after_val = None
-                    raw_ra = response.headers.get("Retry-After")
-                    if raw_ra:
-                        try:
-                            retry_after_val = float(raw_ra)
-                        except ValueError:
-                            pass
-                    raise DiscoveryRateLimitError(
-                        f"Rate limit exceeded (HTTP 429) for '{current_url}'.",
-                        retry_after=retry_after_val,
-                    )
-
-                if response.status_code >= 400:
-                    body_preview = response.text[:500] if response.text else None
-                    raise DiscoveryHTTPError(
-                        f"HTTP {response.status_code} error from '{current_url}'.",
-                        status_code=response.status_code,
-                        response_body=body_preview,
-                    )
-
-                # Check Content-Length header if present
-                content_length_hdr = response.headers.get("Content-Length")
-                if content_length_hdr:
-                    try:
-                        cl_bytes = int(content_length_hdr)
-                        if cl_bytes > self.max_response_bytes:
-                            raise DiscoveryPayloadError(
-                                f"Response Content-Length {cl_bytes} bytes exceeds {self.max_response_bytes} limit."
-                            )
-                    except ValueError:
-                        pass
-
-                body_bytes = response.content
-                if len(body_bytes) > self.max_response_bytes:
-                    raise DiscoveryPayloadError(
-                        f"Response payload size {len(body_bytes)} bytes exceeds maximum {self.max_response_bytes} bytes."
-                    )
-
-                return body_bytes
 
     def get_json(
         self,

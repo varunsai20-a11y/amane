@@ -331,7 +331,18 @@ class CharacterLibrary(QWidget):
     def _capture_preview(self):
         if (self.isVisible() and self._preview == self.selected_id() == self.controller.active_character_id
                 and self.controller.companion.isVisible()):
-            self.thumbnail.set_pixmap(self.controller.companion.grab())
+            renderer = self.controller._test_renderer
+            if renderer is not None and hasattr(renderer, "request_snapshot"):
+                from weakref import ref
+                from shiboken6 import isValid
+                panel = ref(self)
+                def update(image):
+                    target = panel()
+                    if target is not None and isValid(target) and target.isVisible() and not image.isNull():
+                        target.thumbnail.set_pixmap(image)
+                renderer.request_snapshot(update)
+            else:
+                self.thumbnail.set_pixmap(self.controller.companion.grab())
 
     def adjust_view(self, angle, zoom):
         import math

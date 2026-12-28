@@ -176,7 +176,7 @@ FIXTURE_UNUSUAL_METHODS_AND_LOOSE_CONTROLS = """
     <!-- Loose controls without enclosing <form> -->
     <div id="survey-container">
         <label for="loose_email" aria-label="Candidate Contact Email">Your Email</label>
-        <input type="email" id="loose_email" placeholder="email@domain.com">
+        <input type="email" id="loose_email" placeholder="email@example.com">
 
         <label for="loose_github">GitHub Repository Link</label>
         <input type="text" id="loose_github">

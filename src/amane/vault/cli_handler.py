@@ -30,19 +30,12 @@ def handle_vault_command(
     if service is None:
         from amane.storage.career_repository import CareerRepository
         from amane.storage.db import connect_db
-        from amane.vault.encryption import (
-            MockEncryptionService,
-            WindowsDPAPIEncryptionService,
-        )
+        from amane.vault.encryption import default_encryption_service
         from amane.vault.service import CVVaultService
         from amane.vault.storage import VaultStorage
 
         conn = repository._conn if hasattr(repository, "_conn") else connect_db()
-        enc = (
-            WindowsDPAPIEncryptionService()
-            if sys.platform == "win32"
-            else MockEncryptionService()
-        )
+        enc = default_encryption_service()
         repo = CareerRepository(conn, encryption_service=enc)
         vault_storage = VaultStorage(encryption_service=enc)
         service = CVVaultService(

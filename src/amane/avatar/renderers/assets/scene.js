@@ -123,6 +123,10 @@ function pause() {
 function animate(now) {
     frame = 0;
     if (stopped || !presentation.visible || presentation.reduceMotion || document.hidden) return;
+    if (presentation.limitFrameRate && last && now - last < 1000 / 30 - 0.2) {
+        frame = requestAnimationFrame(animate);
+        return;
+    }
     const dt = last ? Math.min((now - last) / 1000, 0.05) : 0;
     last = now;
     if (!showingCharacter) {
@@ -257,6 +261,7 @@ function onContextLost() {
 function update(value) {
     if (stopped || !value || typeof value.visible !== 'boolean' ||
         typeof value.reduceMotion !== 'boolean' || typeof value.state !== 'string' ||
+        (value.limitFrameRate !== undefined && typeof value.limitFrameRate !== 'boolean') ||
         !Object.hasOwn(states, value.state) || typeof value.accent !== 'string' ||
         !/^#[0-9a-f]{6}$/i.test(value.accent)) return false;
     presentation = value;

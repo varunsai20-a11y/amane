@@ -52,11 +52,16 @@ from amane.voice.vad_service import (
 class TestVADModelManager:
     """Verify local VAD model discovery, SHA-256 validation, and atomic installation."""
 
-    def test_default_models_directory_resolution(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_default_models_directory_resolution(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        import sys
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
         monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\TestUser\AppData\Local")
         monkeypatch.delenv("AMANE_VOICE_VAD_MODEL_DIR", raising=False)
         models_dir = get_default_models_dir()
-        assert models_dir == Path(r"C:\Users\TestUser\AppData\Local\Amane\models")
+        if sys.platform == "win32":
+            assert models_dir == Path(r"C:\Users\TestUser\AppData\Local\Amane\models")
+        else:
+            assert models_dir == tmp_path / "amane" / "models"
 
     def test_env_override_models_directory(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         custom_dir = tmp_path / "custom_vad_models"

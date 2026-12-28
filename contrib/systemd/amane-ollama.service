@@ -1,0 +1,17 @@
+[Unit]
+Description=Local Ollama for Amane (existing model library)
+ConditionPathExists=%h/.ollama/models
+
+[Service]
+Type=simple
+Environment=OLLAMA_HOST=127.0.0.1:11434
+Environment=OLLAMA_MODELS=%h/.ollama/models
+Environment=OLLAMA_NOPRUNE=1
+Environment=OLLAMA_NO_CLOUD=1
+Environment=OLLAMA_KEEP_ALIVE=0
+ExecStart=/usr/bin/ollama serve
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

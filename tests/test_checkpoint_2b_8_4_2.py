@@ -11,11 +11,15 @@ Validates:
 8. Database analyzed count differs accurately from qualifying count in formatted outputs.
 9. Existing canonical status, seniority, and role classification filters remain strictly enforced.
 10. Zero-result and optional-reference workflows remain stable with multi-location queries.
-11. Read-only verification on the actual user SQLite database (23 records) produces honest, auditable results.
+11. Optional read-only verification on the historical 23-record acceptance snapshot.
 """
 
 from __future__ import annotations
 
+from contextlib import closing
+import os
+from pathlib import Path
+import sqlite3
 from unittest.mock import MagicMock
 import pytest
 
@@ -40,7 +44,6 @@ from amane.matching.relevance import (
 )
 from amane.matching.status import CanonicalJobStatus
 from amane.storage.career_repository import CareerRepository, JobPosting
-from amane.storage.db import connect_db
 
 
 def _make_dummy_job(
@@ -336,8 +339,17 @@ def test_10_existing_zero_result_and_optional_reference_workflows_stable():
 # -----------------------------------------------------------------------------
 
 def test_11_real_database_read_only_verification():
-    """11. Execute read-only career search on actual SQLite database with user's exact physical prompt."""
-    conn = connect_db()
+    """Run the historical 23-record acceptance scenario on an explicit snapshot."""
+    configured_snapshot = os.environ.get("AMANE_CAREER_ACCEPTANCE_SNAPSHOT")
+    if not configured_snapshot:
+        pytest.skip("Requires an explicitly selected historical career database snapshot")
+    snapshot = Path(configured_snapshot).resolve(strict=True)
+    with closing(sqlite3.connect(f"{snapshot.as_uri()}?mode=ro", uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        check_historical_career_snapshot(conn)
+
+
+def check_historical_career_snapshot(conn):
     cursor = conn.cursor()
     cursor.execute("SELECT COUNT(*) FROM job_postings")
     initial_count = cursor.fetchone()[0]

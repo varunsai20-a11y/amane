@@ -144,6 +144,16 @@ class CompanionWindow(QWidget):
             if delta.manhattanLength() > 5:
                 self._has_dragged_significantly = True
 
+            if QGuiApplication.platformName().startswith("wayland"):
+                # Only the compositor can move a top-level Wayland surface.
+                # Initiate the move while the original pointer grab is active.
+                handle = self.windowHandle()
+                if self._has_dragged_significantly and handle is not None and handle.startSystemMove():
+                    self._is_dragging = False
+                    self.setCursor(QCursor(Qt.PointingHandCursor))
+                event.accept()
+                return
+
             new_pos = self._drag_window_pos + delta
             clamped_pos = self._clamp_to_screen(new_pos)
             self.move(clamped_pos)
@@ -158,8 +168,9 @@ class CompanionWindow(QWidget):
             self.setCursor(QCursor(Qt.PointingHandCursor))
 
             if self._has_dragged_significantly:
-                pos = self.pos()
-                self.position_changed.emit(pos.x(), pos.y())
+                if not QGuiApplication.platformName().startswith("wayland"):
+                    pos = self.pos()
+                    self.position_changed.emit(pos.x(), pos.y())
             else:
                 # Single click on character -> toggle assistant overlay
                 self.clicked.emit()

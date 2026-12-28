@@ -8,7 +8,7 @@ from typing import Any
 import uuid
 
 from amane.storage.career_repository import CareerRepository, CvDocument
-from amane.vault.encryption import EncryptionService, WindowsDPAPIEncryptionService
+from amane.vault.encryption import EncryptionService, default_encryption_service
 from amane.vault.extractor import extract_candidate_profile
 from amane.vault.models import CandidateProfile
 from amane.vault.parser import parse_document
@@ -30,7 +30,7 @@ class CVVaultService:
         vault_dir: Path | str | None = None,
     ) -> None:
         self.repository = repository
-        self.encryption_service = encryption_service or WindowsDPAPIEncryptionService()
+        self.encryption_service = encryption_service or default_encryption_service()
         self.vault_storage = vault_storage or VaultStorage(
             vault_dir=vault_dir,
             encryption_service=self.encryption_service,

@@ -211,7 +211,7 @@ class WindowsSpeechRuntime:
         self._active_voice = ""
         return self._active_voice
 
-    def synthesize(self, text: str, voice_name: str | None = None) -> EnglishSynthesisResult:
+    def synthesize(self, text: str, voice_name: str | None = None, *, speed=1.0, volume=1.0) -> EnglishSynthesisResult:
         """Synthesize English text to in-memory float32 audio."""
         t0 = time.perf_counter()
         clean_text = preprocess_english_text_for_speech(text)
@@ -242,13 +242,15 @@ class WindowsSpeechRuntime:
                 f.write(clean_text)
 
             ps_script = (
-                "param([string]$txtFile, [string]$wavFile, [string]$voiceName)\n"
+                "param([string]$txtFile, [string]$wavFile, [string]$voiceName, [int]$rate, [int]$volume)\n"
                 "Add-Type -AssemblyName System.Speech\n"
                 "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer\n"
                 "if ($voiceName -and $voiceName.Trim() -ne '') {\n"
                 "    try { $synth.SelectVoice($voiceName) } catch {}\n"
                 "}\n"
                 "$text = [System.IO.File]::ReadAllText($txtFile, [System.Text.Encoding]::UTF8)\n"
+                "$synth.Rate = $rate\n"
+                "$synth.Volume = $volume\n"
                 "$synth.SetOutputToWaveFile($wavFile)\n"
                 "$synth.Speak($text)\n"
                 "$synth.Dispose()\n"
@@ -274,6 +276,8 @@ class WindowsSpeechRuntime:
                     txt_path,
                     wav_path,
                     target_voice,
+                    str(max(-10, min(10, round((speed - 1) * 10)))),
+                    str(max(0, min(100, round(volume * 100)))),
                 ],
                 capture_output=True,
                 text=True,

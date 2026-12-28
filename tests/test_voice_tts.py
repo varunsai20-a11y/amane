@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import io
 import math
+import re
+import sys
 import wave
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -210,7 +212,8 @@ class TestTTSModelManager:
     def test_get_onnxruntime_path_success(self, tmp_path: Path) -> None:
         ort_dir = tmp_path / "onnxruntime" / "lib"
         ort_dir.mkdir(parents=True)
-        dll = ort_dir / "voicevox_onnxruntime.dll"
+        name = "libvoicevox_onnxruntime.so.1.23.2" if sys.platform == "linux" else "voicevox_onnxruntime.dll"
+        dll = ort_dir / name
         dll.write_bytes(b"MZ" + b"\x00" * 100)
 
         mgr = TTSModelManager(base_dir=tmp_path)
@@ -219,7 +222,8 @@ class TestTTSModelManager:
 
     def test_get_onnxruntime_path_missing(self, tmp_path: Path) -> None:
         mgr = TTSModelManager(base_dir=tmp_path)
-        with pytest.raises(TTSModelNotFoundError, match="ONNX Runtime DLL not found"):
+        name = "libvoicevox_onnxruntime.so*" if sys.platform == "linux" else "voicevox_onnxruntime.dll"
+        with pytest.raises(TTSModelNotFoundError, match=re.escape(f"VOICEVOX ONNX Runtime ({name}) not found")):
             mgr.get_onnxruntime_path()
 
     def test_get_open_jtalk_dict_path_success(self, tmp_path: Path) -> None:

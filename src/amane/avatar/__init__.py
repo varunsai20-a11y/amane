@@ -7,6 +7,7 @@ profile library persistence, and renderer coordination for the Windows desktop c
 from __future__ import annotations
 
 import ctypes
+from importlib import import_module
 import sys
 
 # Preload ICU on Windows to prevent DLL symbol collisions with PySide6
@@ -16,27 +17,29 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from amane.avatar.character_profile import CharacterProfile
-from amane.avatar.importer import (
-    AvatarImporter,
-    AvatarImportError,
-    CorruptedImageError,
-    UnsupportedFormatError,
-)
-from amane.avatar.library import AvatarLibrary
-from amane.avatar.manager import AvatarManager
-from amane.avatar.renderers.base import BaseCharacterRenderer, CharacterState
-from amane.avatar.renderers.original_image_renderer import OriginalImageRenderer
+_EXPORTS = {
+    "AvatarImporter": ".importer",
+    "AvatarImportError": ".importer",
+    "AvatarLibrary": ".library",
+    "AvatarManager": ".manager",
+    "BaseCharacterRenderer": ".renderers.base",
+    "CharacterProfile": ".character_profile",
+    "CharacterState": ".renderers.base",
+    "CorruptedImageError": ".importer",
+    "OriginalImageRenderer": ".renderers.original_image_renderer",
+    "UnsupportedFormatError": ".importer",
+}
+__all__ = list(_EXPORTS)
 
-__all__ = [
-    "AvatarImporter",
-    "AvatarImportError",
-    "AvatarLibrary",
-    "AvatarManager",
-    "BaseCharacterRenderer",
-    "CharacterProfile",
-    "CharacterState",
-    "CorruptedImageError",
-    "OriginalImageRenderer",
-    "UnsupportedFormatError",
-]
+
+def __getattr__(name):
+    module = _EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"{__name__!r} has no attribute {name!r}")
+    exported = getattr(import_module(module, __name__), name)
+    globals()[name] = exported
+    return exported
+
+
+def __dir__():
+    return sorted(set(globals()) | set(__all__))

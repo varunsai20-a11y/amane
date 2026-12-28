@@ -9,9 +9,12 @@ import json
 import logging
 import math
 import os
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+from amane.paths import config_dir
 
 logger = logging.getLogger(__name__)
 
@@ -43,15 +46,31 @@ def animation_preferences(value: Any = None) -> dict[str, bool | float]:
     return {**flags, "intensity": float(intensity)}
 
 
+def voice_preferences(value: Any = None) -> dict:
+    data = value if isinstance(value, dict) else {}
+    result = {}
+    for key, default, low, high in (
+        ("speed", 1.0, 0.5, 2.0), ("volume", 1.0, 0.1, 2.0),
+        ("subtitle_offset_ms", 0, -500, 500), ("subtitle_size", 10, 8, 24),
+    ):
+        candidate = data.get(key)
+        valid = type(candidate) in (int, float) and low <= candidate <= high
+        result[key] = type(default)(candidate) if valid else default
+    speaker = data.get("japanese_style")
+    result["japanese_style"] = speaker if type(speaker) is int and speaker >= 0 else None
+    result["subtitles_visible"] = data.get("subtitles_visible") is not False
+    result["subtitle_position"] = "top" if data.get("subtitle_position") == "top" else "bottom"
+    for key in ("input_device", "output_device", "windows_voice"):
+        candidate = data.get(key)
+        result[key] = candidate.strip() if isinstance(candidate, str) else ""
+    return result
+
+
 def get_default_settings_path() -> Path:
     """Return default settings JSON file path in %LOCALAPPDATA%\\Amane."""
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        base_dir = Path(local_app_data) / "Amane"
-    else:
-        base_dir = Path.home() / ".amane"
-    base_dir.mkdir(parents=True, exist_ok=True)
-    return base_dir / "companion_settings.json"
+    directory = config_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / "companion_settings.json"
 
 
 @dataclass
@@ -73,6 +92,8 @@ class CompanionSettings:
     animation: dict[str, bool | float] = field(default_factory=animation_preferences)
     lip_sync: bool = True
     mouth_intensity: float = 0.85
+    voice: dict = field(default_factory=voice_preferences)
+    piper_model_path: str = ""  # Optional Linux English voice ONNX; restart to apply
     voice_language: str = "auto"  # "auto", "ja", "en"
     conversation_mode: str = "en"  # "en", "ja"
     custom_settings_path: Path | None = field(default=None, repr=False)
@@ -118,6 +139,8 @@ class CompanionSettings:
                 animation=animation_preferences(data.get("animation")),
                 lip_sync=data.get("lip_sync") is not False,
                 mouth_intensity=animation_preferences({"intensity": data.get("mouth_intensity", 0.85)})["intensity"],
+                voice=voice_preferences(data.get("voice")),
+                piper_model_path=data.get("piper_model_path", "") if isinstance(data.get("piper_model_path", ""), str) else "",
                 voice_language=voice_lang,
                 conversation_mode=conv_mode,
                 custom_settings_path=settings_path,
@@ -139,13 +162,20 @@ class CompanionSettings:
         if data["mouth_intensity"] == 0.85:
             data.pop("mouth_intensity")
 
-        tmp_path = path.with_suffix(".tmp")
+        if data["voice"] == voice_preferences():
+            data.pop("voice")
+        tmp_path = None
         try:
-            tmp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                             prefix=".companion-", delete=False) as stream:
+                tmp_path = Path(stream.name)
+                json.dump(data, stream, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
             tmp_path.replace(path)
         except Exception as exc:
             logger.error("Failed to save companion settings to %s: %s", path, exc)
-            if tmp_path.exists():
+            if tmp_path is not None and tmp_path.exists():
                 try:
                     tmp_path.unlink()
                 except OSError:

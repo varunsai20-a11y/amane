@@ -29,6 +29,8 @@ _SRC_DIR = str(Path(__file__).resolve().parents[3] / "src")
 if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
+from amane.paths import state_dir
+
 logger = logging.getLogger("amane.launcher")
 
 AMANE_SINGLE_INSTANCE_MUTEX = "Local\\Amane_Desktop_Companion_SingleInstance_Mutex"
@@ -49,6 +51,10 @@ def get_pixi_env_dir() -> Path:
 def get_pythonw_executable() -> Path:
     """Return path to pythonw.exe (windowless Python interpreter)."""
     env_dir = get_pixi_env_dir()
+    if sys.platform != "win32":
+        native = env_dir / "bin" / "python"
+        if native.is_file():
+            return native
     pythonw = env_dir / "pythonw.exe"
     if pythonw.is_file():
         return pythonw
@@ -62,17 +68,17 @@ def get_pythonw_executable() -> Path:
 
 def get_log_dir() -> Path:
     """Return path to Amane log directory in %LOCALAPPDATA%\\Amane\\logs."""
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        base_dir = Path(local_app_data) / "Amane" / "logs"
-    else:
-        base_dir = Path.home() / ".amane" / "logs"
+    base_dir = state_dir() / "logs"
     base_dir.mkdir(parents=True, exist_ok=True)
     return base_dir
 
 
 def is_companion_running() -> bool:
     """Check if an instance of Amane Desktop Companion is currently running."""
+    if sys.platform == "linux":
+        from amane.desktop.linux_activation import contact_companion
+
+        return contact_companion(activate=False)
     if sys.platform != "win32":
         return False
 
@@ -89,6 +95,10 @@ def is_companion_running() -> bool:
 
 def activate_running_companion() -> bool:
     """Signal the active companion instance to show its assistant overlay."""
+    if sys.platform == "linux":
+        from amane.desktop.linux_activation import contact_companion
+
+        return contact_companion(activate=True)
     if sys.platform != "win32":
         return False
 
@@ -114,6 +124,7 @@ def build_environment() -> dict[str, str]:
 
     # Prepend Pixi environment directories to PATH for DLL and binary resolution
     env_dirs = [
+        str(pixi_dir / "bin"),
         str(pixi_dir),
         str(pixi_dir / "Scripts"),
         str(pixi_dir / "Library" / "bin"),
@@ -121,7 +132,7 @@ def build_environment() -> dict[str, str]:
         str(pixi_dir / "Library" / "mingw-w64" / "bin"),
     ]
     current_path = env.get("PATH", "")
-    env["PATH"] = ";".join(env_dirs) + ";" + current_path
+    env["PATH"] = os.pathsep.join(env_dirs + [current_path])
 
     return env
 
@@ -164,21 +175,20 @@ def launch_detached(extra_args: list[str] | None = None) -> int:
         startup_log.write(f"=================================================================\n")
         startup_log.flush()
 
-        try:
-            # Try launching with job breakaway flag first
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(root),
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=startup_log,
-                stderr=subprocess.STDOUT,
-                creationflags=creationflags | 0x01000000,
-                close_fds=True,
-            )
-        except OSError:
-            # Fallback if parent job does not permit breakaway
+        if sys.platform == "linux":
             try:
+                proc = subprocess.Popen(
+                    cmd, cwd=str(root), env=env, stdin=subprocess.DEVNULL,
+                    stdout=startup_log, stderr=subprocess.STDOUT,
+                    start_new_session=True, close_fds=True,
+                )
+            except OSError as exc:
+                startup_log.write(f"[Error] Could not start Amane: {exc}\n")
+                print(f"[Error] Could not start Amane: {exc}")
+                return 1
+        else:
+            try:
+                # Try launching with job breakaway flag first
                 proc = subprocess.Popen(
                     cmd,
                     cwd=str(root),
@@ -186,14 +196,27 @@ def launch_detached(extra_args: list[str] | None = None) -> int:
                     stdin=subprocess.DEVNULL,
                     stdout=startup_log,
                     stderr=subprocess.STDOUT,
-                    creationflags=creationflags,
+                    creationflags=creationflags | 0x01000000,
                     close_fds=True,
                 )
-            except OSError as exc:
-                message = f"[Error] Could not start Amane: {exc}"
-                startup_log.write(message + "\n")
-                print(message)
-                return 1
+            except OSError:
+                # Fallback if parent job does not permit breakaway
+                try:
+                    proc = subprocess.Popen(
+                        cmd,
+                        cwd=str(root),
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=startup_log,
+                        stderr=subprocess.STDOUT,
+                        creationflags=creationflags,
+                        close_fds=True,
+                    )
+                except OSError as exc:
+                    message = f"[Error] Could not start Amane: {exc}"
+                    startup_log.write(message + "\n")
+                    print(message)
+                    return 1
 
     # Health check: verify process did not exit immediately with an error
     time.sleep(1.0)
@@ -211,7 +234,10 @@ def launch_detached(extra_args: list[str] | None = None) -> int:
         return 1
 
     print(f"Amane Desktop Companion launched successfully in background (PID: {proc.pid}).")
-    print("Press Alt + A anywhere in Windows to show or hide the assistant.")
+    if sys.platform == "win32":
+        print("Press Alt + A anywhere in Windows to show or hide the assistant.")
+    else:
+        print("Configure a desktop shortcut to use --activate if desired.")
     print(f"Log: {log_dir / 'companion.log'}")
     return 0
 
@@ -235,7 +261,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--activate",
         action="store_true",
-        help="Activate and display the running Amane assistant overlay",
+        help="Display the Amane overlay; start the companion on Linux if needed",
     )
     parser.add_argument(
         "--allow-multiple",
@@ -258,9 +284,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if activate_running_companion():
             print("Successfully signaled Amane overlay to activate.")
             return 0
-        else:
-            print("Amane is not currently running.")
-            return 1
+        if sys.platform == "linux":
+            return launch_detached(extra_args=["--open-overlay"])
+        print("Amane is not currently running.")
+        return 1
 
     if args.foreground:
         from amane.desktop.app import run_desktop_app

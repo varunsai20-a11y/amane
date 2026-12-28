@@ -60,14 +60,29 @@ from amane.matching.relevance import (
 )
 from amane.storage.career_repository import CareerRepository, JobNotFoundError, JobPosting
 from amane.storage.db import connect_db
-from amane.vault.encryption import WindowsDPAPIEncryptionService
+from tests.fixtures.test_encryption import disposable_encryption
 
 
 @pytest.fixture
-def career_repo():
-    conn = connect_db()
-    enc = WindowsDPAPIEncryptionService()
-    return CareerRepository(conn, encryption_service=enc)
+def career_repo(monkeypatch):
+    enc = disposable_encryption(monkeypatch)
+    conn = connect_db(":memory:")
+    try:
+        repo = CareerRepository(conn, encryption_service=enc)
+        for index in range(20):
+            repo.create_job_posting(
+                title=f"Entry-level Python Backend Developer ({index})",
+                location="Bengaluru, India" if index % 2 == 0 else "India",
+                work_mode="onsite",
+                role_type="entry_level",
+                description="Entry-level Python backend developer. No experience required.",
+                required_skills="Python, SQL",
+                source_platform="test",
+                source_url=f"https://example.com/career-fixture-{index}",
+            )
+        yield repo
+    finally:
+        conn.close()
 
 
 def _make_dummy_job(

@@ -54,11 +54,16 @@ from amane.voice.wake_word_service import (
 class TestKWSModelManager:
     """Verify local KWS model discovery, SHA-256 validation, and keyword formatting."""
 
-    def test_default_models_directory_resolution(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_default_models_directory_resolution(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        import sys
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
         monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\TestUser\AppData\Local")
         monkeypatch.delenv("AMANE_VOICE_KWS_MODEL_DIR", raising=False)
         models_dir = get_default_models_dir()
-        assert models_dir == Path(r"C:\Users\TestUser\AppData\Local\Amane\models")
+        if sys.platform == "win32":
+            assert models_dir == Path(r"C:\Users\TestUser\AppData\Local\Amane\models")
+        else:
+            assert models_dir == tmp_path / "amane" / "models"
 
     def test_env_override_models_directory(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         custom_dir = tmp_path / "custom_kws_models"
@@ -318,7 +323,7 @@ class TestSherpaWakeWordPhysicalIntegration:
     """Live verification against real sherpa-onnx KWS model on CPU."""
 
     @pytest.fixture(autouse=True)
-    def skip_if_no_kws_model(self) -> None:
+    def skip_if_no_kws_model(self, tmp_path, monkeypatch) -> None:
         mgr = KWSModelManager()
         if not mgr.is_model_available():
             pytest.skip("Physical sherpa-onnx KWS model not installed on disk.")
@@ -326,6 +331,10 @@ class TestSherpaWakeWordPhysicalIntegration:
             import sherpa_onnx  # noqa: F401
         except ImportError:
             pytest.skip("sherpa_onnx package not installed in environment.")
+        import shutil
+        source = mgr.get_model_dir()
+        shutil.copytree(source, tmp_path / source.name)
+        monkeypatch.setenv("AMANE_VOICE_KWS_MODEL_DIR", str(tmp_path))
 
     def test_physical_model_initialization_on_cpu(self) -> None:
         mgr = KWSModelManager()
@@ -351,6 +360,7 @@ class TestSherpaWakeWordPhysicalIntegration:
         if not wav_path.is_file():
             pytest.skip("test_wavs/0.wav not found in model directory.")
 
+        pytest.importorskip("sentencepiece", reason="Noncanonical LIGHT UP keyword requires SentencePiece")
         # Keywords file containing "LIGHT UP"
         kw_file = mgr.create_keywords_file(["LIGHT UP"])
 
@@ -439,3 +449,9 @@ class TestSherpaWakeWordPhysicalIntegration:
         # Processing a 32 ms chunk must easily execute in < 5.0 ms on AMD Ryzen 7 5800H
         assert elapsed_ms < 5.0
         service.close()
+
+
+def test_unknown_keyword_fails_before_native_runtime():
+    from amane.voice.kws_model_manager import KWSModelError
+    with pytest.raises(KWSModelError, match='SentencePiece'):
+        KWSModelManager.tokenize_keyword('UNMAPPED KEYWORD WITHOUT TOKENIZER')

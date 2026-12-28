@@ -191,7 +191,7 @@ class AudioSynthesisService:
         audio_segments: list[np.ndarray] = []
         sample_rate = 24000
 
-        for i, phrase in enumerate(phrases):
+        for phrase in phrases:
             try:
                 cleaned_phrase = preprocess_japanese_text(phrase)
             except ValueError:
@@ -208,21 +208,18 @@ class AudioSynthesisService:
                 total_latency += lat
                 if audio_chunk.size > 0:
                     audio_segments.append(audio_chunk)
-                    if i < len(phrases) - 1:
-                        silence = np.zeros(int(sr * 0.12), dtype=np.float32)
-                        audio_segments.append(silence)
-            except (TTSRuntimeError, Exception) as exc:
-                if not audio_segments:
-                    return SynthesisResult(
-                        audio_data=np.zeros(0, dtype=np.float32),
-                        speaker_id=target_speaker_id,
-                        speaker_name=char_meta.name,
-                        style_name=style_meta.name,
-                        attribution=char_meta.attribution,
-                        latency_seconds=round(total_latency, 4),
-                        success=False,
-                        error_message=f"Synthesis inference failed: {exc}",
-                    )
+                    # VOICEVOX already supplies phrase-edge silence.
+            except Exception as exc:
+                return SynthesisResult(
+                    audio_data=np.zeros(0, dtype=np.float32),
+                    speaker_id=target_speaker_id,
+                    speaker_name=char_meta.name,
+                    style_name=style_meta.name,
+                    attribution=char_meta.attribution,
+                    latency_seconds=round(total_latency, 4),
+                    success=False,
+                    error_message=f"Synthesis inference failed: {exc}",
+                )
 
         if not audio_segments:
             return SynthesisResult(

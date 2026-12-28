@@ -9,6 +9,7 @@ import stat
 from typing import Any
 import uuid
 
+from amane.paths import data_dir
 from amane.export.docx import DOCXExporter
 from amane.export.models import (
     ExportArtifact,
@@ -125,11 +126,7 @@ def write_exclusive_file(path: Path | str, data: bytes) -> None:
 
 def get_default_export_dir() -> Path:
     """Return default export directory under %LOCALAPPDATA%\\Amane\\exports\\."""
-    local_app_data = os.environ.get(
-        "LOCALAPPDATA",
-        str(Path.home() / "AppData" / "Local"),
-    )
-    export_dir = Path(local_app_data) / "Amane" / "exports"
+    export_dir = data_dir(windows_default="AppData/Local/Amane") / "exports"
     export_dir.mkdir(parents=True, exist_ok=True)
     return export_dir
 

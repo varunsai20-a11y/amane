@@ -373,20 +373,23 @@ class TestAgentTaskAndAuthorizationIntegration:
         progress_events = []
         mock_bridge.task_progress.connect(lambda s, m: progress_events.append((s, m)))
 
-        # Trigger progress callback
-        mock_bridge._on_agent_progress(1, "Inspecting hardware configuration...")
-        assert (1, "Inspecting hardware configuration...") in progress_events
+        def process_request(_):
+            mock_bridge._on_agent_progress(1, "Inspecting hardware configuration...")
+            return "System Info: Windows 11, 16GB RAM, 0% CPU"
 
+        mock_bridge.agent_orchestrator.process_request.side_effect = process_request
         mock_bridge.submit_text_prompt("Check system specs")
-        assert wait_until(lambda: mock_bridge.agent_orchestrator.process_request.called)
+        assert wait_until(lambda: (1, "Inspecting hardware configuration...") in progress_events)
 
     def test_category_c_authorization_gate(self, mock_bridge: DesktopBackendBridge):
         auth_requests = []
         mock_bridge.authorization_requested.connect(lambda p, c: auth_requests.append((p, c)))
 
+        turn = mock_bridge._new_text_turn()
         verdict = []
 
         def worker():
+            mock_bridge._turn_worker.turn = turn
             try:
                 v = mock_bridge.permission_manager.check_authorization(
                     tool_name="delete_file",
@@ -407,7 +410,7 @@ class TestAgentTaskAndAuthorizationIntegration:
         assert "delete_file" in str(auth_requests[0])
 
         # User approves in desktop UI
-        mock_bridge.resolve_authorization(approved=True)
+        mock_bridge.resolve_authorization(auth_requests[0][1]["approval_id"], approved=True)
         t.join(timeout=1.0)
 
         assert verdict == [True]
@@ -425,17 +428,17 @@ class TestInteractionOverlayAndWindowManager:
         overlay.show()
         overlay.show_authorization_request(
             prompt="Delete draft document",
-            context={"tool_name": "delete_file", "description": "Delete C:\\draft.txt"},
+            context={"tool_name": "delete_file", "description": "Delete C:\\draft.txt", "approval_id": "request-1"},
         )
         assert not overlay.auth_frame.isHidden()
         assert "delete_file" in overlay.auth_desc_label.text()
 
         resolved_decisions = []
-        overlay.authorization_resolved.connect(lambda d: resolved_decisions.append(d))
+        overlay.authorization_resolved.connect(lambda request, decision: resolved_decisions.append((request, decision)))
 
         overlay.auth_approve_btn.click()
         assert overlay.auth_frame.isHidden()
-        assert resolved_decisions == [True]
+        assert resolved_decisions == [("request-1", True)]
         overlay.close()
 
     def test_window_manager_wires_backend_bridge(self, qapp: QApplication, mock_bridge: DesktopBackendBridge):

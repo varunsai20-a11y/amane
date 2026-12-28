@@ -43,6 +43,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
+from amane.paths import state_dir
 from amane.desktop.settings import CompanionSettings
 from amane.desktop.window_manager import WindowManager
 
@@ -55,11 +56,7 @@ AMANE_SHUTDOWN_EVENT = "Local\\Amane_Desktop_Companion_Shutdown_Event"
 
 def get_log_dir() -> Path:
     """Return directory for desktop companion logs."""
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        base_dir = Path(local_app_data) / "Amane" / "logs"
-    else:
-        base_dir = Path.home() / ".amane" / "logs"
+    base_dir = state_dir() / "logs"
     base_dir.mkdir(parents=True, exist_ok=True)
     return base_dir
 
@@ -140,12 +137,12 @@ def run_desktop_app(argv: Sequence[str] | None = None) -> int:
 
     app = QApplication.instance()
     if app is None:
-        try:
-            from amane.avatar.renderers.webgl_renderer import register_renderer_scheme
-
-            register_renderer_scheme()
-        except (ImportError, OSError, RuntimeError) as exc:
-            logger.warning("Experimental 3D is unavailable: %s", exc)
+        if sys.platform != "linux":
+            try:
+                from amane.avatar.renderers.webgl_renderer import register_renderer_scheme
+                register_renderer_scheme()
+            except (ImportError, OSError, RuntimeError) as exc:
+                logger.warning("Experimental 3D is unavailable: %s", exc)
         app = QApplication(list(argv) if argv is not None else sys.argv)
 
     app.setApplicationName("Amane")
@@ -158,7 +155,21 @@ def run_desktop_app(argv: Sequence[str] | None = None) -> int:
     # Load settings and launch window manager
     settings = CompanionSettings.load()
     manager = WindowManager(settings)
+    activation = None
+    if sys.platform == "linux" and not allow_multiple:
+        from amane.desktop.linux_activation import LinuxActivationServer
+
+        activation = LinuxActivationServer()
+        if not activation.start(manager.on_global_hotkey):
+            return 0
     manager.start()
+    if "--open-overlay" in args:
+        def open_startup_overlay() -> None:
+            manager.on_global_hotkey()
+            if manager.overlay.isVisible():
+                logger.info("Opened assistant overlay on activation launch.")
+
+        QTimer.singleShot(0, open_startup_overlay)
 
     # Periodic timer to handle Python signals (Ctrl+C) and Win32 activation events
     sigint_timer = QTimer()
@@ -176,16 +187,20 @@ def run_desktop_app(argv: Sequence[str] | None = None) -> int:
     sigint_timer.timeout.connect(_periodic_check)
     sigint_timer.start()
 
-    def _sigint_handler(signum: int, frame: Any) -> None:
-        logger.info("Received SIGINT; shutting down companion...")
+    def _shutdown_signal_handler(signum: int, frame: Any) -> None:
+        logger.info("Received signal %s; shutting down companion...", signum)
         manager.shutdown()
 
-    signal.signal(signal.SIGINT, _sigint_handler)
+    signal.signal(signal.SIGINT, _shutdown_signal_handler)
+    if sys.platform == "linux":
+        signal.signal(signal.SIGTERM, _shutdown_signal_handler)
 
-    logger.info("Amane Desktop Companion is running. Press Alt + A to activate.")
+    logger.info("Amane Desktop Companion is running.")
     try:
         exit_code = app.exec()
     finally:
+        if activation is not None:
+            activation.close()
         # Clean up Win32 synchronization objects on exit
         if sys.platform == "win32":
             import ctypes

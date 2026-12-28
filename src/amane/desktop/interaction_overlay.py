@@ -20,6 +20,7 @@ from typing import Any
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
+    QMenu,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -48,7 +49,7 @@ class InteractionOverlay(QWidget):
     state_change_requested = Signal(CharacterState)
     theme_toggle_requested = Signal()
     close_requested = Signal()
-    authorization_resolved = Signal(bool)
+    authorization_resolved = Signal(str, bool)
     language_change_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -103,6 +104,20 @@ class InteractionOverlay(QWidget):
 
         header_layout.addStretch()
 
+        tools_btn = QPushButton("Tools", self.card)
+        tools_btn.setObjectName("iconButton")
+        tools_menu = QMenu(tools_btn)
+        for label, command in (
+            ("Command help", "/tools"),
+            ("Laptop diagnostics", "/diagnostics"),
+            ("Inspect a Python file", "/select-python-file"),
+            ("Read a local document", "/select-document"),
+        ):
+            action = tools_menu.addAction(label)
+            action.triggered.connect(lambda _checked, value=command: self.prompt_submitted.emit(value))
+        tools_btn.setMenu(tools_menu)
+        header_layout.addWidget(tools_btn)
+
         self.theme_btn = QPushButton("🌓", self.card)
         self.theme_btn.setObjectName("iconButton")
         self.theme_btn.setToolTip("Toggle Theme (Dark / Light)")
@@ -125,7 +140,7 @@ class InteractionOverlay(QWidget):
         self.response_display.setHtml(
             "<b>Hello! I am Amane.</b><br><br>"
             "Your local-first personal AI assistant is active and connected.<br>"
-            "Type a message, press <b>🎙</b> to talk, or ask me to inspect your Windows system."
+            "Type a message, press <b>🎙</b> to talk, or ask me to inspect your system."
         )
         card_layout.addWidget(self.response_display, stretch=1)
 
@@ -299,6 +314,7 @@ class InteractionOverlay(QWidget):
 
     def show_authorization_request(self, prompt: str, context: dict[str, Any]) -> None:
         """Display explicit authorization card for protected Category C action."""
+        self._approval_id = context.get("approval_id", "")
         details = context.get("description") or prompt
         tool = context.get("tool_name", "Consequential Operation")
         self.auth_desc_label.setText(f"Action: {tool}\nDetails: {details}")
@@ -311,7 +327,7 @@ class InteractionOverlay(QWidget):
     def _resolve_auth(self, approved: bool) -> None:
         """Emit authorization decision and hide card."""
         self.hide_authorization_request()
-        self.authorization_resolved.emit(approved)
+        self.authorization_resolved.emit(getattr(self, "_approval_id", ""), approved)
 
     def display_subtitles(self, text: str, duration: float, is_translation: bool = False) -> None:
         """Display synchronized English subtitles during speech."""

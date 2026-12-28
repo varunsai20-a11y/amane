@@ -95,6 +95,7 @@ class PermissionManager:
         category: ToolCategory,
         arguments: dict[str, Any],
         description: str = "",
+        *, private_audit_arguments: bool = False,
     ) -> bool:
         """Evaluate authorization and request confirmation if required.
 
@@ -114,7 +115,7 @@ class PermissionManager:
         record = AuditRecord(
             tool_name=tool_name,
             category=category,
-            arguments=arguments,
+            arguments={} if private_audit_arguments else arguments,
             details=description,
         )
 

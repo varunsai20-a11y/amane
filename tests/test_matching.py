@@ -399,7 +399,7 @@ def test_cv_evidence_exposure_minimized(
     profile = create_synthetic_profile(
         cv_id="cv-pii-test",
         name="Confidential Candidate",
-        email="private.candidate@gmail.com",
+        email="private.candidate@example.com",
         phone="+91-9876543210",
         skills=["Python", "SQL"],
     )
@@ -419,7 +419,7 @@ def test_cv_evidence_exposure_minimized(
     output_text = "".join(out)
 
     # Candidate contact details MUST NOT be exposed
-    assert "private.candidate@gmail.com" not in output_text
+    assert "private.candidate@example.com" not in output_text
     assert "+91-9876543210" not in output_text
     assert "9876543210" not in output_text
 

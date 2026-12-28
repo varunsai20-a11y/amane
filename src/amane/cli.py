@@ -8,6 +8,7 @@ import sys
 import threading
 from typing import Any
 
+from amane.text_turn import TextTurn, TurnEvent, model_reply
 from amane.config import ConfigurationError, Settings
 from amane.providers.base import (
     ChatProvider,
@@ -19,8 +20,6 @@ from amane.providers.base import (
 )
 from amane.jobs_cli import handle_jobs_command
 from amane.vault.cli_handler import handle_vault_command
-from amane.voice.cli_mode import run_voice_mode
-from amane.voice.session_manager import VoiceSessionManager
 from amane.providers.ollama import OllamaProvider
 from amane.research.base import (
     SearchAuthenticationError,
@@ -42,6 +41,13 @@ from amane.storage.repository import (
     StorageValidationError,
     VALID_MEMORY_CATEGORIES,
 )
+
+def run_voice_mode(*args, **kwargs):
+    """Load the optional voice runtime only when entering voice mode."""
+    from amane.voice.cli_mode import run_voice_mode as run
+
+    return run(*args, **kwargs)
+
 
 EXIT_COMMANDS = frozenset({"/exit", "/quit"})
 
@@ -862,24 +868,46 @@ def run_repl(
         except Exception:
             pass
 
-    def _agent_confirm(p: str, ctx: Any) -> bool:
-        try:
-            ans = input_fn(f"\n{p} ")
-            return ans.strip().lower() in ("yes", "y")
-        except Exception:
-            return False
+    active_agent_turn: TextTurn | None = None
 
-    from amane.agent.file_access import AgentFileAccess
+    def _on_agent_event(event: TurnEvent) -> None:
+        if event.kind == "tool_progress":
+            print_fn(f"[Task Progress] {event.payload['message']}")
+        elif event.kind == "approval_requested" and active_agent_turn is not None:
+            try:
+                answer = input_fn(f"\n{event.payload['prompt']} ")
+                approved = answer.strip().lower() in ("yes", "y")
+            except Exception:
+                approved = False
+            active_agent_turn.resolve_approval(event.payload["approval_id"], approved)
+
+    def _agent_confirm(p: str, ctx: Any) -> bool:
+        return active_agent_turn.request_approval(p, ctx) if active_agent_turn else False
+
+    def _agent_progress(step: int, message: str) -> None:
+        if active_agent_turn is not None:
+            active_agent_turn.publish("tool_progress", step=step, message=message)
+
+    def _run_agent(prompt: str) -> str:
+        nonlocal active_agent_turn
+        active_agent_turn = TextTurn(_on_agent_event)
+        try:
+            return active_agent_turn.run(lambda: agent_orchestrator.process_request(prompt))
+        finally:
+            active_agent_turn = None
+
+    from amane.agent.file_access import AgentFileAccess, FileAccessError
 
     permissions = PermissionManager(confirmation_callback=_agent_confirm)
+    file_access = AgentFileAccess(settings.agent_file_roots, permissions.confirm_file_operation)
     agent_orchestrator = AgentOrchestrator(
         provider=provider,
         tool_registry=create_default_tool_registry(
             search_provider=search_provider,
-            file_access=AgentFileAccess(settings.agent_file_roots, permissions.confirm_file_operation),
+            file_access=file_access,
         ),
         permission_manager=permissions,
-        progress_callback=lambda step, msg: print_fn(f"[Task Progress] {msg}"),
+        progress_callback=_agent_progress,
         system_prompt=settings.system_prompt,
     )
 
@@ -965,6 +993,11 @@ def run_repl(
                     print_fn("  /help                         Show this command help message")
                     print_fn("  /status                       Inspect Ollama service and model connectivity")
                     print_fn("  /conversations [limit]        List recent conversations (default: 20)")
+                    print_fn("  /find-history <text>          Search recent messages in the active conversation")
+                    print_fn("  /read-public [--javascript] <url> Read an explicitly allowed HTTPS page")
+                    print_fn("  /read-document <path>         Extract a selected local document without uploading it")
+                    print_fn("  /read-screen [window|monitor] OCR one Wayland frame after desktop consent")
+                    print_fn("  /inspect-source <path>        List definitions and imports in a selected Python file")
                     print_fn("  /switch <id>                  Switch active conversation (full ID or prefix >= 4 chars)")
                     print_fn("  /rename <title>               Rename the active conversation (alias: /title)")
                     print_fn("  /clear                        Start a new conversation (preserves prior history & memories)")
@@ -990,6 +1023,96 @@ def run_repl(
                     continue
                 elif cmd_name == "/conversations":
                     handle_conversations_command(cmd_arg, conversation.id, repository, print_fn)
+                    continue
+                elif cmd_name == "/find-history":
+                    if not cmd_arg:
+                        print_fn("Usage: /find-history <text>")
+                        continue
+                    try:
+                        excerpts = repository.search_recent_history(conversation.id, cmd_arg)
+                    except StorageError as exc:
+                        print_fn(f"[History search error] {sanitize_terminal_text(str(exc))}")
+                        continue
+                    if not excerpts:
+                        print_fn("No matches in the recent messages of this conversation.")
+                    for excerpt in excerpts:
+                        clean_text = " ".join(sanitize_terminal_text(excerpt.text).split())
+                        print_fn(f"Message {excerpt.message_id} [{excerpt.role}] {clean_text}")
+                    continue
+                elif cmd_name == "/inspect-source":
+                    if not cmd_arg:
+                        print_fn("Usage: /inspect-source <absolute Python path>")
+                        continue
+                    from amane.agent.code_tools import InspectPythonSourceTool
+                    from amane.agent.tools import ToolValidationError
+
+                    try:
+                        entries = InspectPythonSourceTool(file_access).execute({"file_path": cmd_arg})
+                    except (FileAccessError, ToolValidationError) as exc:
+                        print_fn(f"[Source inspection error] {sanitize_terminal_text(str(exc))}")
+                        continue
+                    print_fn(f"Local source {sanitize_terminal_text(cmd_arg)}")
+                    if not entries:
+                        print_fn("No definitions or imports were found.")
+                    for entry in entries:
+                        label = entry.get("name", "invalid syntax")
+                        print_fn(f"Line {entry['line']} [{entry['kind']}] {label}")
+                    continue
+                elif cmd_name == "/read-public":
+                    import asyncio
+                    from amane.browser.public_document import read_public_document
+                    from amane.discovery.base import DiscoveryError
+
+                    flag, _, argument = cmd_arg.partition(" ")
+                    javascript = flag == "--javascript"
+                    url = argument.strip() if javascript else cmd_arg
+                    if not url:
+                        print_fn("Usage: /read-public [--javascript] <HTTPS URL>")
+                        continue
+                    try:
+                        route, result = asyncio.run(read_public_document(url, javascript=javascript))
+                    except (DiscoveryError, RuntimeError, ValueError) as exc:
+                        print_fn(f"[Public page reading error] {sanitize_terminal_text(str(exc))}")
+                        continue
+                    print_fn(f"Public page excerpt ({route.value}): {sanitize_terminal_text(result)}")
+                    continue
+                elif cmd_name == "/read-screen":
+                    import os
+
+                    if os.environ.get("AMANE_EXPERIMENTAL_SCREEN_OCR") != "1":
+                        print_fn("Screen OCR is disabled by default in this release.")
+                        continue
+                    source = cmd_arg.lower() or "window"
+                    if source not in ("window", "monitor"):
+                        print_fn("Usage: /read-screen [window|monitor]")
+                        continue
+                    from amane.integrations.wayland_capture import ScreenCaptureError, read_selected_screen
+
+                    print_fn("Select one source in the desktop share dialog. Amane reads one frame locally.")
+                    try:
+                        screen_text = read_selected_screen(source)
+                    except ScreenCaptureError as exc:
+                        print_fn(f"[Screen reading error] {sanitize_terminal_text(str(exc))}")
+                        continue
+                    print_fn(sanitize_terminal_text(screen_text.strip()) or "No recognizable text in the selected frame.")
+                    continue
+                elif cmd_name == "/read-document":
+                    if not cmd_arg:
+                        print_fn("Usage: /read-document <absolute path>")
+                        continue
+                    from amane.integrations.local_documents import DocumentExtractionError, extract_local_document
+
+                    try:
+                        text = extract_local_document(file_access, cmd_arg)
+                    except (FileAccessError, DocumentExtractionError) as exc:
+                        print_fn(f"[Document extraction error] {sanitize_terminal_text(str(exc))}")
+                        continue
+                    print_fn(f"Local source {sanitize_terminal_text(cmd_arg)}")
+                    for page, excerpt in enumerate(text.split(chr(12)), 1):
+                        if excerpt.strip():
+                            print_fn(f"[Excerpt {page}] {sanitize_terminal_text(excerpt.strip())}")
+                    if not text.strip():
+                        print_fn("No extractable text was found.")
                     continue
                 elif cmd_name == "/switch":
                     conversation = handle_switch_command(cmd_arg, conversation, repository, print_fn)
@@ -1120,6 +1243,7 @@ def run_repl(
                     if not settings.voice_enabled:
                         print_fn("[Voice mode is disabled in configuration. Set AMANE_VOICE_ENABLED=true to enable.]\n")
                         continue
+                    from amane.voice.session_manager import VoiceSessionManager
                     from amane.voice.audio_input import AudioInput
                     from amane.voice.audio_output import AudioOutput
                     from amane.voice.stt_model_manager import STTModelManager
@@ -1179,7 +1303,7 @@ def run_repl(
                             # Route actionable requests to agent orchestrator
                             v_intent = agent_orchestrator.planner.classify_intent(user_prompt_text)
                             if v_intent in (TaskIntent.LOCAL_INSPECTION, TaskIntent.FILE_OPERATION, TaskIntent.MULTI_STEP_TASK):
-                                resp = agent_orchestrator.process_request(user_prompt_text)
+                                resp = _run_agent(user_prompt_text)
                                 repository.add_turn(conversation.id, user_prompt_text, resp)
                                 if task_memory and agent_orchestrator.active_plan and agent_orchestrator.active_plan.steps:
                                     task_memory.save_task(agent_orchestrator.active_plan)
@@ -1228,7 +1352,11 @@ def run_repl(
                                 raise ValueError("Assembled context exceeds character budget.")
 
                             if callable(getattr(provider, "chat", None)):
-                                resp = provider.chat(bounded_messages, system=eff_system)
+                                turn = TextTurn()
+                                resp = turn.run(lambda: model_reply(
+                                    provider, bounded_messages, eff_system,
+                                    lambda: format_generate_fallback_prompt(eff_system, user_prompt_text), turn=turn,
+                                ))
                             else:
                                 fallback_prompt = format_generate_fallback_prompt(eff_system, user_prompt_text)
                                 resp = provider.generate(fallback_prompt)
@@ -1468,7 +1596,7 @@ def run_repl(
                 indicator_factory = activity_indicator_cls or ActivityIndicator
                 try:
                     with indicator_factory(stream=output_stream):
-                        resp = agent_orchestrator.process_request(prompt)
+                        resp = _run_agent(prompt)
                     print_fn(f"\nAmane: {sanitize_terminal_text(resp)}\n")
                     repository.add_turn(conversation.id, prompt, resp)
                     if task_memory and agent_orchestrator.active_plan and agent_orchestrator.active_plan.steps:
@@ -1572,11 +1700,11 @@ def run_repl(
             indicator_factory = activity_indicator_cls or ActivityIndicator
             try:
                 with indicator_factory(stream=output_stream):
-                    if callable(getattr(provider, "chat", None)):
-                        response = provider.chat(context_payload, system=effective_system)
-                    else:
-                        fallback_prompt = format_generate_fallback_prompt(effective_system, prompt)
-                        response = provider.generate(fallback_prompt)
+                    turn = TextTurn()
+                    response = turn.run(lambda: model_reply(
+                        provider, context_payload, effective_system,
+                        lambda: format_generate_fallback_prompt(effective_system, prompt), turn=turn,
+                    ))
                 print_fn(f"\nAmane: {sanitize_terminal_text(response)}\n")
             except KeyboardInterrupt:
                 print_fn("\n[Generation cancelled by user]\n")
@@ -1641,7 +1769,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="amane",
-        description="Amane - Windows-first, local-first personal AI assistant",
+        description="Amane - Local-first personal AI assistant",
     )
     parser.add_argument(
         "--list",
@@ -1747,6 +1875,7 @@ def main(argv: list[str] | None = None) -> int:
         if not resolved_settings.voice_enabled:
             print("[Voice mode is disabled in configuration. Set AMANE_VOICE_ENABLED=true to enable.]", file=sys.stderr)
             return 1
+        from amane.voice.session_manager import VoiceSessionManager
         from amane.voice.audio_input import AudioInput
         from amane.voice.audio_output import AudioOutput
         from amane.voice.stt_model_manager import STTModelManager
@@ -1902,7 +2031,11 @@ def main(argv: list[str] | None = None) -> int:
                         raise ValueError("Assembled context exceeds character budget.")
 
                     if callable(getattr(provider, "chat", None)):
-                        resp = provider.chat(bounded_messages, system=eff_system)
+                        turn = TextTurn()
+                        resp = turn.run(lambda: model_reply(
+                            provider, bounded_messages, eff_system,
+                            lambda: format_generate_fallback_prompt(eff_system, user_prompt_text), turn=turn,
+                        ))
                     else:
                         fallback_prompt = format_generate_fallback_prompt(eff_system, user_prompt_text)
                         resp = provider.generate(fallback_prompt)

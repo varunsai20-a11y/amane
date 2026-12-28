@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import re
+from urllib.parse import urlencode
 
 from amane.discovery.base import (
     DiscoveryPayloadError,
@@ -50,7 +51,10 @@ class LeverJobSourceProvider(JobSourceProvider):
             )
 
         host = "api.eu.lever.co" if self._use_eu else "api.lever.co"
-        url = f"https://{host}/v0/postings/{clean_token}?mode=json"
+        query = {"mode": "json"}
+        if criteria and criteria.limit is not None and criteria.limit > 0:
+            query["limit"] = str(criteria.limit)
+        url = f"https://{host}/v0/postings/{clean_token}?{urlencode(query)}"
 
         payload = self._http.get_json(
             url,

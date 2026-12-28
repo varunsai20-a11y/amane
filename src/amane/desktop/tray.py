@@ -77,6 +77,7 @@ class CompanionTrayManager(QObject):
     voice_language_changed = Signal(str)
     reduced_motion_toggled = Signal(bool)
     appearance_dialog_requested = Signal()
+    voice_settings_requested = Signal()
     test_renderer_toggled = Signal(bool)
     character_renderer_toggled = Signal(bool)
     exit_requested = Signal()
@@ -95,10 +96,17 @@ class CompanionTrayManager(QObject):
         self.tray_icon.setToolTip("Amane Desktop Companion (Alt+A)")
 
         self._menu = QMenu()
+        self._submenus: list[QMenu] = []
         self._init_menu()
         self.tray_icon.setContextMenu(self._menu)
 
         self.tray_icon.activated.connect(self._on_tray_activated)
+
+    def _add_submenu(self, title: str) -> QMenu:
+        submenu = QMenu(title, self._menu)
+        self._submenus.append(submenu)
+        self._menu.addMenu(submenu)
+        return submenu
 
     def _init_menu(self) -> None:
         """Construct tray context menu."""
@@ -157,24 +165,26 @@ class CompanionTrayManager(QObject):
         self._menu.addSeparator()
 
         # 4. Theme submenu
-        theme_menu = self._menu.addMenu("Theme")
+        theme_menu = self._add_submenu("Theme")
         for t in ("System", "Dark", "Light"):
             act = theme_menu.addAction(t)
             act.triggered.connect(lambda checked=False, name=t.lower(): self.theme_change_requested.emit(name))
 
         # 5. Size submenu
-        size_menu = self._menu.addMenu("Companion Size")
+        size_menu = self._add_submenu("Companion Size")
         for s in ("Small", "Medium", "Large"):
             act = size_menu.addAction(s)
             act.triggered.connect(lambda checked=False, sz=s.lower(): self.size_change_requested.emit(sz))
 
+        self._menu.addAction("Voice & Subtitle Settings…", self.voice_settings_requested.emit)
+
         # 6. Voice Language submenu
-        lang_menu = self._menu.addMenu("Voice Language")
+        lang_menu = self._add_submenu("Response Language")
         self._lang_actions = {}
-        for code, label in [("auto", "Auto-detect (JA / EN)"), ("ja", "Japanese (日本語)"), ("en", "English")]:
+        for code, label in [("ja", "Japanese"), ("en", "English")]:
             act = lang_menu.addAction(label)
             act.setCheckable(True)
-            act.setChecked(self._settings.voice_language == code)
+            act.setChecked(self._settings.conversation_mode == code)
             act.triggered.connect(lambda checked=False, c=code: self.voice_language_changed.emit(c))
             self._lang_actions[code] = act
 

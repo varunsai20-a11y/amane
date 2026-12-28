@@ -16,7 +16,8 @@ import sys
 from typing import Any
 import uuid
 
-from amane.vault.encryption import EncryptionService, WindowsDPAPIEncryptionService
+from amane.paths import data_dir
+from amane.vault.encryption import EncryptionService, default_encryption_service
 
 
 class VaultStorageError(Exception):
@@ -33,10 +34,7 @@ def get_default_vault_dir() -> Path:
     Uses %LOCALAPPDATA%\\Amane\\vault if LOCALAPPDATA is set and non-empty.
     Otherwise falls back safely to ~/.amane/vault.
     """
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data is not None and local_app_data.strip():
-        return Path(local_app_data) / "Amane" / "vault"
-    return Path.home() / ".amane" / "vault"
+    return data_dir(windows_default=".amane") / "vault"
 
 
 def apply_windows_vault_permissions(vault_path: Path) -> bool:
@@ -84,12 +82,15 @@ class VaultStorage:
         enforce_permissions: bool = True,
     ) -> None:
         self.vault_dir = Path(vault_dir).resolve() if vault_dir else get_default_vault_dir()
-        self.encryption_service = encryption_service or WindowsDPAPIEncryptionService()
+        self.encryption_service = encryption_service or default_encryption_service()
 
         # Initialize directory and permissions
-        self.vault_dir.mkdir(parents=True, exist_ok=True)
+        self.vault_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         if enforce_permissions:
-            apply_windows_vault_permissions(self.vault_dir)
+            if sys.platform == "linux":
+                self.vault_dir.chmod(0o700)
+            else:
+                apply_windows_vault_permissions(self.vault_dir)
 
     def store_document(self, raw_bytes: bytes, file_sha256: str) -> str:
         """Encrypt and store an original document in the vault.

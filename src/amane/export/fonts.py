@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from itertools import groupby
 import os
 from pathlib import Path
+import sys
 from typing import Any
 import unicodedata
+from xml.sax.saxutils import escape
 
 from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfbase.ttfonts import TTFont, TTFError
 
 _FONTS_REGISTERED = False
 _ACTIVE_FONT_NAME = "Helvetica"
@@ -17,6 +20,22 @@ _ACTIVE_ITALIC_FONT_NAME = "Helvetica-Oblique"
 _SUPPORTS_UNICODE = False
 _SUPPORTS_INDIC = False
 _FONT_METADATA: dict[str, Any] = {}
+_CJK_FONT_NAME = "AmaneJapaneseFallback"
+_LINUX_DEJAVU_DIRS = (Path("/usr/share/fonts/TTF"), Path("/usr/share/fonts/truetype/dejavu"))
+_LINUX_JAPANESE_FONTS = (
+    Path("/usr/share/fonts/OTF/ipag.ttf"),
+    Path("/usr/share/fonts/TTF/ipag.ttf"),
+    Path("/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf"),
+    Path("/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc"),
+    Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
+)
+_JAPANESE_RANGES = (
+    (0x3000, 0x30FF),  # CJK punctuation, hiragana and katakana
+    (0x31F0, 0x31FF),  # Katakana phonetic extensions
+    (0x3400, 0x4DBF),  # CJK Extension A
+    (0x4E00, 0x9FFF),  # Common kanji
+    (0xFF61, 0xFF9F),  # Half-width kana
+)
 
 from amane.export.models import PDFUnicodeError
 
@@ -158,13 +177,24 @@ def ensure_fonts_registered() -> None:
         except Exception:
             pass
 
-    # 3. Third choice: ReportLab bundled Bitstream Vera fonts
+    # DejaVu Sans includes the currency and punctuation glyphs used in Linux exports.
     try:
         import reportlab
         rl_dir = Path(reportlab.__file__).parent / "fonts"
-        vera_regular = rl_dir / "Vera.ttf"
-        vera_bold = rl_dir / "VeraBd.ttf"
-        vera_italic = rl_dir / "VeraIt.ttf"
+        system_fonts = next(
+            (folder for folder in _LINUX_DEJAVU_DIRS if (folder / "DejaVuSans.ttf").is_file()),
+            None,
+        ) if sys.platform == "linux" else None
+        if system_fonts is not None:
+            vera_regular = system_fonts / "DejaVuSans.ttf"
+            vera_bold = system_fonts / "DejaVuSans-Bold.ttf"
+            vera_italic = system_fonts / "DejaVuSans-Oblique.ttf"
+            source = "DejaVu Sans"
+        else:
+            vera_regular = rl_dir / "Vera.ttf"
+            vera_bold = rl_dir / "VeraBd.ttf"
+            vera_italic = rl_dir / "VeraIt.ttf"
+            source = "ReportLab Bitstream Vera"
         if vera_regular.exists():
             pdfmetrics.registerFont(TTFont("AmaneVera", str(vera_regular)))
             b_name = "AmaneVera-Bold" if vera_bold.exists() else "AmaneVera"
@@ -181,11 +211,13 @@ def ensure_fonts_registered() -> None:
             _SUPPORTS_UNICODE = True
             _SUPPORTS_INDIC = False
             _FONT_METADATA = {
-                "source": "ReportLab Bitstream Vera",
+                "source": source,
                 "path": str(vera_regular),
                 "supported_scripts": ["Latin", "Basic Latin-Extended"],
             }
             _FONTS_REGISTERED = True
+            if sys.platform == "linux":
+                _register_linux_japanese_font()
             return
     except Exception:
         pass
@@ -201,6 +233,48 @@ def ensure_fonts_registered() -> None:
         "supported_scripts": ["ASCII", "Latin-1"],
     }
     _FONTS_REGISTERED = True
+
+
+def _register_linux_japanese_font() -> None:
+    for path in _LINUX_JAPANESE_FONTS:
+        if not path.is_file():
+            continue
+        try:
+            font = TTFont(_CJK_FONT_NAME, str(path))
+            if not all(font.face.charToGlyph.get(ord(ch)) for ch in "日本語かなカナ"):
+                continue
+            pdfmetrics.registerFont(font)
+            pdfmetrics.registerFontFamily(
+                _CJK_FONT_NAME, normal=_CJK_FONT_NAME, bold=_CJK_FONT_NAME,
+                italic=_CJK_FONT_NAME, boldItalic=_CJK_FONT_NAME,
+            )
+        except (ValueError, OSError, TTFError):
+            continue
+        _FONT_METADATA["japanese_fallback"] = str(path)
+        return
+
+
+def _uses_japanese_fallback(ch: str) -> bool:
+    if "japanese_fallback" not in _FONT_METADATA:
+        return False
+    code = ord(ch)
+    if not any(start <= code <= end for start, end in _JAPANESE_RANGES):
+        return False
+    return bool(pdfmetrics.getFont(_CJK_FONT_NAME).face.charToGlyph.get(code))
+
+
+def pdf_text_markup(text: str) -> str:
+    """Escape literal text and mark only supported Japanese runs for the fallback."""
+    ensure_fonts_registered()
+    if "japanese_fallback" not in _FONT_METADATA:
+        return escape(text)
+    runs = []
+    for use_fallback, chars in groupby(text, key=_uses_japanese_fallback):
+        run = escape("".join(chars))
+        if use_fallback:
+            run = f'<font name="{_CJK_FONT_NAME}">{run}</font>'
+        runs.append(run)
+    return "".join(runs)
 
 
 def verify_text_renderable(text: str) -> None:
@@ -251,7 +325,7 @@ def verify_text_renderable(text: str) -> None:
 
         for ch in text:
             # Skip standard control characters like newlines, tabs, and spaces
-            if ch in ("\n", "\r", "\t", " "):
+            if ch in ("\n", "\r", "\t", " ") or _uses_japanese_fallback(ch):
                 continue
             code = ord(ch)
             if code not in char_map or (bold_char_map is not None and code not in bold_char_map):

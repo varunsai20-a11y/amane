@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+from amane.paths import data_dir
 from typing import Any, Callable
 import httpx
 
@@ -31,14 +32,14 @@ class VADModelDownloadError(VADModelError):
 
 DEFAULT_VAD_MODEL_NAME = "silero_vad"
 
-# Verified official Silero VAD v5 ONNX release from snakers4/silero-vad
+# Verified official Silero VAD v6.2 ONNX release from snakers4/silero-vad
 KNOWN_VAD_MODELS: dict[str, dict[str, Any]] = {
     "silero_vad": {
         "filename": "silero_vad.onnx",
-        "url": "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx",
+        "url": "https://raw.githubusercontent.com/snakers4/silero-vad/be95df9152c0d7618fa1edfeb296fc3dae32376f/src/silero_vad/data/silero_vad.onnx",
         "sha256": "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3",
-        "size_bytes": 2333763,
-        "description": "Silero VAD v5 ONNX (~2.2 MB, multilingual CPU voice activity detector)",
+        "size_bytes": 2327524,
+        "description": "Silero VAD v6.2 ONNX (~2.2 MB, multilingual CPU voice activity detector)",
     },
 }
 
@@ -53,11 +54,7 @@ def get_default_models_dir() -> Path:
     if env_dir is not None and env_dir.strip():
         return Path(env_dir.strip())
 
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data is not None and local_app_data.strip():
-        return Path(local_app_data) / "Amane" / "models"
-
-    return Path.home() / ".local" / "share" / "amane" / "models"
+    return data_dir(windows_default=".local/share/amane") / "models"
 
 
 class VADModelManager:

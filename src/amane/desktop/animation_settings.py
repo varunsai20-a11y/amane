@@ -169,7 +169,16 @@ class AnimationSettings(QWidget):
 
     def _capture(self):
         if self.isVisible() and self.controller.active_character_id and self.controller.companion.isVisible():
-            self.preview.set_pixmap(self.controller.companion.grab())
+            renderer = self.controller._test_renderer
+            if renderer is not None and hasattr(renderer, "request_snapshot"):
+                panel = ref(self)
+                def update(image):
+                    target = panel()
+                    if target is not None and isValid(target) and target.isVisible() and not image.isNull():
+                        target.preview.set_pixmap(image)
+                renderer.request_snapshot(update)
+            else:
+                self.preview.set_pixmap(self.controller.companion.grab())
         else:
             self.snapshot.stop()
 

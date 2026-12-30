@@ -7,6 +7,7 @@ Settings, AvatarManager appearance system, and the DesktopBackendBridge.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from typing import Any
 
@@ -55,6 +56,7 @@ class WindowManager(QObject):
         self._active_renderer_mode = None
         self._previous_renderer = None
         self._shutting_down = False
+        self._kwin_layout = None
 
         # 0. Character Avatar Appearance Manager
         self.avatar_manager: AvatarManager = avatar_manager or AvatarManager()
@@ -192,10 +194,21 @@ class WindowManager(QObject):
 
     def start(self) -> None:
         """Alias for show() for backward compatibility."""
+        if QGuiApplication.platformName().startswith("wayland") and "KDE" in os.environ.get(
+            "XDG_CURRENT_DESKTOP", ""
+        ).upper():
+            from amane.desktop.kwin_layout import KWinLayout
+
+            layout = KWinLayout(self.companion, self.overlay)
+            if layout.start():
+                self._kwin_layout = layout
+            else:
+                logger.warning("KDE compositor placement is unavailable.")
         self.show()
-        # Linux keeps the saved choice untouched but starts safely in 2D.
-        if self.settings.default_character_id and sys.platform != "linux":
-            self.activate_character(self.settings.default_character_id)
+        character_id = self.settings.default_character_id
+        if character_id:
+            QTimer.singleShot(0, lambda: self.activate_character(character_id)
+                              if self.settings.default_character_id == character_id else None)
 
     def show_companion(self) -> None:
         """Make companion window visible."""
@@ -225,6 +238,8 @@ class WindowManager(QObject):
                 self.companion.geometry(),
                 screen_rect,
                 animate=animate,
+                size=(self.settings.overlay_width, self.settings.overlay_height),
+                compositor_placed=self._kwin_layout is not None,
             )
 
     def hide_overlay(self) -> None:
@@ -262,7 +277,7 @@ class WindowManager(QObject):
         """Update companion size."""
         self.settings.companion_size = size_name.lower()
         w, h = self.settings.dimensions
-        self.companion.setFixedSize(w, h)
+        self.companion.set_profile_size(w, h)
         self.settings.save()
 
     def set_reduced_motion(self, reduced: bool) -> None:
@@ -426,6 +441,8 @@ class WindowManager(QObject):
             renderer = self.avatar_manager.create_test_renderer(self.companion)
             self._test_renderer = renderer
             renderer.set_animation_options(self.settings.animation)
+            if self._kwin_layout is not None and hasattr(renderer, "set_window_title"):
+                renderer.set_window_title(self._kwin_layout.avatar_title)
             renderer.ready.connect(self._on_test_renderer_ready, Qt.ConnectionType.QueuedConnection)
             renderer.model_ready.connect(self._on_character_ready)
             renderer.failed.connect(self._on_test_renderer_failed, Qt.ConnectionType.QueuedConnection)
@@ -553,9 +570,19 @@ class WindowManager(QObject):
         self._speech_host = None
         self._shutting_down = True
         self._remove_test_renderer(restore=False)
+        if self._kwin_layout is not None:
+            self._kwin_layout.close()
+            self._kwin_layout = None
 
     def _on_prompt_submitted(self, prompt: str) -> None:
         """Handle text message submission from overlay."""
+        if prompt == "/provider-settings":
+            from amane.desktop.provider_settings import ProviderSettings
+
+            if ProviderSettings(self.overlay).exec():
+                self.backend_bridge.reload_search_providers()
+                self.backend_bridge.submit_local_tool("/providers")
+            return
         file_tools = {
             "/select-python-file": ("/inspect-source", "Python source (*.py *.pyi)"),
             "/select-document": ("/read-document", "Supported files (*.txt *.md *.csv *.tsv *.pdf *.png *.jpg *.jpeg *.tif *.tiff)"),
@@ -603,6 +630,7 @@ class WindowManager(QObject):
     def _on_backend_error(self, err_msg: str) -> None:
         """Handle backend error notification."""
         self.overlay.hide_task_progress()
+        self.overlay.append_message("assistant", err_msg)
         self.set_state(CharacterState.ERROR)
 
     def shutdown(self) -> None:

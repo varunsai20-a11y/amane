@@ -75,7 +75,18 @@ class AshbyJobSourceProvider(JobSourceProvider):
                 continue
             raw_id = item.get("id")
             if raw_id is None:
-                continue
+                from urllib.parse import urlsplit
+
+                try:
+                    link = urlsplit(item.get("jobUrl") or "")
+                except ValueError:
+                    continue
+                parts = link.path.strip("/").split("/")
+                if (link.scheme != "https" or link.netloc != "jobs.ashbyhq.com"
+                        or len(parts) != 2 or parts[0].casefold() != clean_token.casefold()
+                        or not re.fullmatch(r"[0-9a-fA-F-]{36}", parts[1])):
+                    continue
+                raw_id = parts[1]
             ext_id = str(raw_id).strip()
             if not ext_id or ext_id in seen_ids:
                 continue

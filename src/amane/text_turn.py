@@ -9,6 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 from amane.providers.base import LLMProvider
+from amane.providers.ollama import inference_cancellation
 
 
 class TurnCancelled(Exception):
@@ -93,7 +94,8 @@ class TextTurn:
     def run(self, operation: Callable[[], str], *, commit: Callable[[str], None] | None = None) -> str:
         self.check_cancelled()
         try:
-            reply = operation()
+            with inference_cancellation(self.check_cancelled):
+                reply = operation()
             with self._lock:
                 self.check_cancelled()
                 if commit is not None:

@@ -20,6 +20,7 @@ from amane.providers.base import (
     ProviderResponseError,
     ProviderTimeoutError,
 )
+from amane.config import Settings
 from amane.providers.ollama import OllamaProvider
 from amane.storage.career_repository import (
     CareerRepository,
@@ -151,12 +152,12 @@ class CVTailoringService:
         repository: CareerRepository,
         vault_service: CVVaultService,
         provider: LLMProvider | None = None,
-        model_name: str = "qwen2.5:3b",
+        model_name: str | None = None,
     ) -> None:
         self.repository = repository
         self.vault_service = vault_service
-        self.provider = provider or OllamaProvider(model=model_name)
-        self.model_name = model_name
+        self.provider = provider or OllamaProvider.from_settings(Settings.from_env(model_name=model_name))
+        self.model_name = model_name or getattr(self.provider, "model", Settings().model_name)
 
     def _build_deterministic_profile(
         self,

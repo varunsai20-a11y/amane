@@ -348,7 +348,7 @@ class TaskPlanner:
                 return TaskIntent.LOCAL_INSPECTION
 
         # Application launching whitelist: launch_application
-        if re.search(r"\b(launch|open|start|run)\s+(notepad|calc|calculator|mspaint|paint|explorer)\b", t):
+        if re.search(r"\b(launch|open|start|run)\s+(?:(?:the|approved|my)\s+)*(notepad|calc|calculator|mspaint|paint|explorer)\b", t):
             return TaskIntent.LOCAL_INSPECTION
 
         # File search: file_search
@@ -825,10 +825,10 @@ class TaskPlanner:
                     )
                 )
             # 8. Application launch check
-            elif any(re.search(rf"\b(launch|open|start|run)\s+{app}\b", p_lower) for app in ("notepad", "calc", "calculator", "mspaint", "paint", "explorer")):
+            elif any(re.search(rf"\b(launch|open|start|run)\s+(?:(?:the|approved|my)\s+)*{app}\b", p_lower) for app in ("notepad", "calc", "calculator", "mspaint", "paint", "explorer")):
                 app_matched = None
                 for app in ("notepad", "calc", "calculator", "mspaint", "paint", "explorer"):
-                    if re.search(rf"\b(launch|open|start|run)\s+{app}\b", p_lower):
+                    if re.search(rf"\b(launch|open|start|run)\s+(?:(?:the|approved|my)\s+)*{app}\b", p_lower):
                         app_matched = "calc" if app == "calculator" else ("mspaint" if app == "paint" else app)
                         break
                 steps.append(

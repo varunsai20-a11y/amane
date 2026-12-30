@@ -58,6 +58,8 @@ def voice_preferences(value: Any = None) -> dict:
         result[key] = type(default)(candidate) if valid else default
     speaker = data.get("japanese_style")
     result["japanese_style"] = speaker if type(speaker) is int and speaker >= 0 else None
+    fallback = data.get("translation_fallback")
+    result["translation_fallback"] = fallback if fallback in ("notice", "english", "text") else "notice"
     result["subtitles_visible"] = data.get("subtitles_visible") is not False
     result["subtitle_position"] = "top" if data.get("subtitle_position") == "top" else "bottom"
     for key in ("input_device", "output_device", "windows_voice"):

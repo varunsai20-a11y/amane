@@ -279,7 +279,7 @@ def _format_battery_status(data: Any) -> tuple[str, int, int]:
         rem_mins = round(data["secs_left"] / 60, 1)
 
     if not has_battery or percent is None:
-        lines.append("- Battery: Not present (Desktop host running on AC power)")
+        lines.append("- Battery: Not detected by the operating system")
     else:
         lines.append(f"- Battery Charge: {percent}%")
         if charging:
@@ -289,7 +289,10 @@ def _format_battery_status(data: Any) -> tuple[str, int, int]:
         else:
             lines.append("- Charging State: Discharging on battery power")
 
-    lines.append(f"- Power Source: {'AC Power (Plugged In)' if plugged else 'Battery Discharging'}")
+    if plugged is True:
+        lines.append("- Power Source: AC Power (Plugged In)")
+    elif plugged is False and has_battery:
+        lines.append("- Power Source: Battery Discharging")
     if rem_mins is not None and rem_mins > 0:
         hrs = int(rem_mins // 60)
         mins = int(rem_mins % 60)

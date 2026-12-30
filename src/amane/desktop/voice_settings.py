@@ -59,6 +59,12 @@ class VoiceSettingsDialog(QDialog):
                     self.japanese.addItem(f"{character.name} · {style.name} ({style.id})", style.id)
         self._select(self.japanese, values["japanese_style"])
         form.addRow("Japanese voice", self.japanese)
+        self.translation_fallback = QComboBox()
+        for label, value in (("Speak a brief Japanese notice", "notice"),
+                             ("Speak the English text", "english"), ("Display text only", "text")):
+            self.translation_fallback.addItem(label, value)
+        self._select(self.translation_fallback, values["translation_fallback"])
+        form.addRow("If Japanese translation is unavailable", self.translation_fallback)
 
         self.visible = QCheckBox()
         self.visible.setChecked(values["subtitles_visible"])
@@ -136,6 +142,7 @@ class VoiceSettingsDialog(QDialog):
         self.settings.voice = voice_preferences({
             "speed": self.speed.value(), "volume": self.volume.value(),
             "japanese_style": self.japanese.currentData(),
+            "translation_fallback": self.translation_fallback.currentData(),
             "subtitles_visible": self.visible.isChecked(),
             "subtitle_offset_ms": self.offset.value(), "subtitle_size": self.size.value(),
             "subtitle_position": self.position.currentData(),

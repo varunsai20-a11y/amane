@@ -67,7 +67,7 @@ _SWE_FULL_PATTERN = re.compile(
 )
 
 _DATA_ML_PATTERN = re.compile(
-    r"\b(?:data\s+scientist|data\s+engineer|machine\s+learning\s+engineer|ml\s+engineer|ai\s+engineer)\b",
+    r"\b(?:data\s+scientist|data\s+engineer|(?:machine\s+learning|ml|ai|gen\s?ai|generative ai|agentic ai|artificial intelligence)\s+(?:engineer\w*|developer|intern))\b",
     re.IGNORECASE,
 )
 

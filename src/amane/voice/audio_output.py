@@ -6,6 +6,8 @@ device selection, and graceful recovery from device errors.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import threading
 import sys
 import time
@@ -78,11 +80,21 @@ class AudioOutput:
             peak = float(np.max(np.abs(mono)))
             if peak > 0.89:
                 mono *= 0.89 / peak
-        frames, levels = analyze_energy(mono, sample_rate)
         if cancelled is not None and cancelled.is_set():
             return
         self.stop()
         device = self._device_manager.resolve_output_device(self.device)
+        if sys.platform == "linux":
+            if self.device is None:
+                for output in self._device_manager.list_output_devices():
+                    if output.name.strip().casefold() in ("pipewire", "pulse"):
+                        device = output.id
+                        if output.name.strip().casefold() == "pipewire":
+                            break
+            mono, sample_rate, cues = self._adapt_speech_rate(mono, sample_rate, cues, device)
+        frames, levels = analyze_energy(mono, sample_rate)
+        if cancelled is not None and cancelled.is_set():
+            return
         speech = SpeechPlayback(sample_rate, len(mono), frames, levels, cues=cues)
         finished = threading.Event()
         offset = 0
@@ -91,6 +103,7 @@ class AudioOutput:
         callbacks = 0
         largest_gap = 0.0
         previous_callback = None
+        playback_error = None
 
         def callback(out, count, timing, _status):
             nonlocal offset, underflows, callbacks, largest_gap, previous_callback
@@ -112,7 +125,7 @@ class AudioOutput:
                 raise self._sd.CallbackStop
 
         def worker():
-            nonlocal latency
+            nonlocal latency, playback_error
             try:
                 # A small extra queue absorbs scheduler jitter without tying
                 # cancellation to the length of the queued utterance.
@@ -133,7 +146,8 @@ class AudioOutput:
                     if (offset < len(mono) and not speech.cancelled.is_set()
                             and not (cancelled is not None and cancelled.is_set())):
                         logger.warning("Speech output ended after %d of %d frames", offset, len(mono))
-            except Exception:
+            except Exception as exc:
+                playback_error = str(exc)
                 logger.exception("Desktop speech output failed")
             finally:
                 with self._lock:
@@ -144,6 +158,8 @@ class AudioOutput:
                             "underflows": underflows, "latency_seconds": latency,
                             "largest_callback_gap_seconds": largest_gap,
                         }
+                        if playback_error is not None:
+                            self.last_speech_metrics["error"] = playback_error
                         self._speech = None
                         self._is_playing = False
 
@@ -155,6 +171,32 @@ class AudioOutput:
             self._is_playing = True
             self._playback_thread = threading.Thread(target=worker, name="AmaneSpeechPlayback", daemon=True)
             self._playback_thread.start()
+
+    def _adapt_speech_rate(self, mono, sample_rate, cues, device):
+        """Use the selected device's native rate if it rejects the speech rate."""
+        check = getattr(self._sd, "check_output_settings", None)
+        if not callable(check):
+            return mono, sample_rate, cues
+        try:
+            check(device=device, samplerate=sample_rate, channels=1, dtype="float32")
+        except sd.PortAudioError:
+            native_rate = round(self._sd.query_devices(device, "output")["default_samplerate"])
+            validate_sample_rate(native_rate)
+            check(device=device, samplerate=native_rate, channels=1, dtype="float32")
+            if native_rate == sample_rate:
+                return mono, sample_rate, cues
+            ratio = native_rate / sample_rate
+            frame_count = max(1, round(mono.size * ratio))
+            converted = np.interp(np.arange(frame_count) / ratio, np.arange(mono.size), mono)
+            mapped = tuple(
+                replace(cue, start_frame=round(cue.start_frame * ratio),
+                        end_frame=min(frame_count, round(cue.end_frame * ratio)))
+                for cue in cues
+            )
+            logger.info("Resampled desktop speech from %d Hz to output device rate %d Hz",
+                        sample_rate, native_rate)
+            return converted.astype(np.float32), native_rate, mapped
+        return mono, sample_rate, cues
 
     @property
     def is_playing(self) -> bool:

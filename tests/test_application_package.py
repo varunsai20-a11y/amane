@@ -117,9 +117,9 @@ def populated_env(test_db, tmp_path: Path):
     # 4. Create approved tailored CV draft
     tailored_profile = TailoredProfile(
         cv_id=child_cv.id,
-        name="Varun Sharma",
-        email="varun@example.com",
-        phone="+91 98765 43210",
+        name="Jordan Example",
+        email="jordan@example.com",
+        phone="+1 202-555-0142",
         summary="Senior Python Engineer specializing in scalable backend architectures and cryptographic security.",
         skills=["Python", "SQLite", "REST APIs", "Security", "Distributed Systems"],
         work_experience=[
@@ -297,7 +297,7 @@ def test_cover_letter_and_recruiter_message_grounding(populated_env):
     assert cl.word_count > 50
     assert "Senior Python Backend Engineer" in cl.text
     assert "Acme Corp" in cl.text
-    assert "Varun Sharma" in cl.text
+    assert "Jordan Example" in cl.text
     assert len(cl.claims) > 0
     assert all(c["verdict"] == "SUPPORTED" for c in cl.claims)
 
@@ -336,8 +336,8 @@ def test_zero_plaintext_in_sqlite_tables(populated_env):
     assert isinstance(raw_row["encrypted_answers"], bytes)
 
     # Verify zero candidate plaintext appears in raw SQLite text columns
-    candidate_name = "Varun Sharma"
-    candidate_email = "varun@example.com"
+    candidate_name = "Jordan Example"
+    candidate_email = "jordan@example.com"
 
     for col in ("id", "job_id", "manifest_hash", "job_content_hash", "master_cv_id", "notes"):
         val = raw_row[col]

@@ -82,7 +82,16 @@ class CompanionWindow(QWidget):
     def _apply_size(self, size_name: str) -> None:
         """Apply configured dimensions to window."""
         w, h = self._settings.dimensions
-        self.setFixedSize(w, h)
+        self.set_profile_size(w, h)
+
+    def set_profile_size(self, width: int, height: int) -> None:
+        screen = self.screen()
+        if screen and QGuiApplication.platformName().startswith("wayland"):
+            area = screen.availableGeometry()
+            factor = min(1.0, max(64, area.width() - 24) / width,
+                         max(64, area.height() - 24) / height)
+            width, height = round(width * factor), round(height * factor)
+        self.setFixedSize(width, height)
 
     def set_palette_theme(self, palette: ThemePalette) -> None:
         """Propagate theme palette to character renderer."""

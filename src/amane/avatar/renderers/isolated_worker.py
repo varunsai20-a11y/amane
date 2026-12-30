@@ -1,4 +1,4 @@
-"""Experimental standalone Wayland VRM worker. Not yet connected to the UI."""
+"""Supervised Wayland VRM worker with its own WebEngine event loop."""
 from __future__ import annotations
 
 import array
@@ -64,6 +64,8 @@ def main():
     window = AvatarWindow()
     window.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint)
     window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+    window.setWindowTitle("Amane Renderer")
+    display_title = "Amane Avatar"
     window.resize(300, 420)
     layout = QVBoxLayout(window)
     layout.setContentsMargins(0, 0, 0, 0)
@@ -106,6 +108,7 @@ def main():
     notifier = QSocketNotifier(channel.fileno(), QSocketNotifier.Type.Read)
 
     def read_command(*_):
+        nonlocal display_title
         received = []
         try:
             data, ancillary, flags, _ = channel.recvmsg(MAX_MESSAGE + 1, socket.CMSG_SPACE(4 * 4))
@@ -184,7 +187,13 @@ def main():
                 image.save(buffer, 'PNG')
                 encoded = base64.b64encode(bytes(buffer.data())).decode('ascii')
                 emit('status', {'request_id': request_id, 'snapshot': encoded if len(encoded) < 60000 else ''})
+            elif kind == 'window_title' and set(payload) == {'title'}:
+                title = payload['title']
+                if not isinstance(title, str) or not re.fullmatch(r'Amane Avatar amane-layout-[0-9a-f]{32}', title):
+                    raise ProtocolError('Invalid compositor placement title')
+                display_title = title
             elif kind == 'show' and not payload:
+                window.setWindowTitle(display_title)
                 window.show()
             elif kind == 'hide' and not payload:
                 window.hide()

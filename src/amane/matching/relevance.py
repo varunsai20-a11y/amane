@@ -188,7 +188,7 @@ def parse_career_constraints(
             role_family = "fullstack"
         elif re.search(r"\b(?:data\s+engineer|data\s+science|data\s+scientist)\b", q_lower):
             role_family = "data"
-        elif re.search(r"\b(?:machine\s+learning|ml\s+engineer)\b", q_lower):
+        elif re.search(r"\b(?:machine\s+learning|ml\s+engineer|(?:ai|gen\s?ai|generative ai|agentic ai|artificial intelligence)\s+(?:engineer\w*|developer|intern))\b", q_lower):
             role_family = "ml"
 
     allow_remote_india = True

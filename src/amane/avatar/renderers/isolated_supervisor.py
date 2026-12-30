@@ -108,7 +108,7 @@ class RendererSupervisor:
         self.thread.start()
 
     def send(self, kind, payload=None, *, fd=None):
-        if kind not in {'show', 'hide', 'state', 'animation', 'camera', 'gesture', 'speech', 'speech_end', 'load', 'ping', 'inspect', 'scene', 'clear', 'reset', 'reduced', 'theme', 'resize', 'capabilities', 'snapshot', 'shutdown'}:
+        if kind not in {'show', 'hide', 'state', 'animation', 'camera', 'gesture', 'speech', 'speech_end', 'load', 'ping', 'inspect', 'scene', 'clear', 'reset', 'reduced', 'theme', 'resize', 'window_title', 'capabilities', 'snapshot', 'shutdown'}:
             raise ProtocolError('Unknown renderer command')
         data = encode_message(self.session, kind, payload)
         if self.socket is None or self._stop.is_set():

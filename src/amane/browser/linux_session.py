@@ -10,14 +10,17 @@ from tempfile import TemporaryDirectory
 
 
 class LinuxBrowserSession:
-    def __init__(self, browser_path: str | None = None, *, headless=False, block_service_workers=False):
-        configured_path = browser_path or os.environ.get("AMANE_CHROMIUM_EXECUTABLE")
+    def __init__(self, browser_path: str | None = None, *, headless=False, block_service_workers=False, offline=False):
+        from amane.browser.configuration import BrowserConfiguration
+
+        configured_path = browser_path or BrowserConfiguration.load().effective().chromium
         if configured_path:
             executable = Path(configured_path)
             if not executable.is_absolute() or not executable.is_file() or not os.access(executable, os.X_OK):
                 raise ValueError("The configured Chromium executable must be an absolute executable file.")
         self.browser_path = configured_path
         self.headless = headless
+        self.offline = offline
         self.block_service_workers = block_service_workers
         self._resources: AsyncExitStack | None = None
 
@@ -39,6 +42,8 @@ class LinuxBrowserSession:
                 headless=self.headless,
                 chromium_sandbox=True,
                 accept_downloads=False,
+                offline=self.offline,
+                java_script_enabled=not self.offline,
                 **extra,
             )
             async def close_browser():

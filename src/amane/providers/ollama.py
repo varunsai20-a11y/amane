@@ -1,46 +1,44 @@
 import asyncio
 import json
+from contextlib import asynccontextmanager, contextmanager, suppress
+from contextvars import ContextVar
+import threading
 from collections.abc import Callable
 import time
 from typing import Any
 import httpx
 
+from amane.config import DEFAULT_MODEL_NAME, Settings
 from amane.persona import DEFAULT_SYSTEM_PROMPT
 from amane.providers.base import (
     ProviderConnectionError,
+    ProviderError,
     ProviderResponseError,
     ProviderTimeoutError,
 )
 
 
-def _format_http_status_error(exc: httpx.HTTPStatusError) -> str:
-    """Format a concise, sanitized error message from an HTTPStatusError.
+_INFERENCE_OPTIONS = {"num_ctx": 4096, "num_predict": 1024, "num_thread": 4}
+_KEEP_ALIVE = "90s"
 
-    Extracts error details from Ollama's response body, capping length to 200
-    characters, collapsing newlines, and avoiding credential/prompt leakage.
-    """
-    status_code = exc.response.status_code
-    detail = ""
+_request_slots = threading.BoundedSemaphore(2)
+_inference_slot = threading.BoundedSemaphore(1)
+_cancel_check: ContextVar[Callable[[], None] | None] = ContextVar("ollama_cancel_check", default=None)
+
+
+@contextmanager
+def inference_cancellation(check: Callable[[], None]):
+    """Propagate a turn's cancellation through synchronous planner and synthesis calls."""
+    token = _cancel_check.set(check)
     try:
-        content_type = exc.response.headers.get("content-type", "")
-        if "application/json" in content_type:
-            data = exc.response.json()
-            if isinstance(data, dict) and "error" in data:
-                detail = str(data["error"]).strip()
-        if not detail:
-            text = exc.response.text.strip()
-            if text and not text.startswith("<"):
-                detail = text
-    except Exception:
-        detail = ""
+        yield
+    finally:
+        _cancel_check.reset(token)
 
-    if detail:
-        cleaned_detail = " ".join(detail.split())
-        if len(cleaned_detail) > 200:
-            cleaned_detail = cleaned_detail[:197] + "..."
-        return f"Ollama service returned HTTP status {status_code}: {cleaned_detail}"
 
-    return f"Ollama service returned HTTP status {status_code}."
+def _format_http_status_error(exc: httpx.HTTPStatusError) -> str:
+    # Error bodies are server-controlled and may contain input text.
+    return f"Ollama service returned HTTP status {exc.response.status_code}."
 
 
 class OllamaProvider:
@@ -49,7 +47,7 @@ class OllamaProvider:
     def __init__(
         self,
         base_url: str = "http://localhost:11434",
-        model: str = "qwen2.5:3b",
+        model: str = DEFAULT_MODEL_NAME,
         timeout: float = 30.0,
         system_prompt: str | None = DEFAULT_SYSTEM_PROMPT,
         client: httpx.Client | None = None,
@@ -57,15 +55,109 @@ class OllamaProvider:
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
-        self.timeout = timeout
+        self.timeout = min(120.0, float(timeout))
         self.system_prompt = system_prompt
         self._custom_client = client is not None
-        self._client = client or httpx.Client(timeout=timeout)
+        self._client = client or httpx.Client(timeout=self.timeout, trust_env=False)
         self._async_client = async_client
+        self._reconnect_after = 0.0
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> "OllamaProvider":
+        return cls(
+            base_url=settings.ollama_base_url, model=settings.model_name,
+            timeout=settings.request_timeout_seconds,
+            system_prompt=settings.system_prompt or DEFAULT_SYSTEM_PROMPT,
+        )
+
+    @asynccontextmanager
+    async def _inference(self):
+        if time.monotonic() < self._reconnect_after:
+            raise ProviderConnectionError("The local Ollama service is reconnecting. Please try again shortly.")
+        if not _request_slots.acquire(blocking=False):
+            raise ProviderTimeoutError("Local Qwen is busy. Please try again shortly.")
+        acquired = False
+        try:
+            async with asyncio.timeout(self.timeout):
+                end_queue_wait = time.monotonic() + 4
+                while not (acquired := _inference_slot.acquire(blocking=False)):
+                    if time.monotonic() >= end_queue_wait:
+                        raise ProviderTimeoutError("Local Qwen is busy. Please try again shortly.")
+                    await asyncio.sleep(.05)
+                yield
+        except (httpx.ConnectError, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+            self._reconnect_after = time.monotonic() + 1.5
+            raise ProviderConnectionError("The local Ollama connection was lost or is unavailable. Please try again.") from exc
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            raise ProviderTimeoutError(f"Local Qwen did not finish within {self.timeout:g} seconds.") from exc
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (502, 503, 504):
+                self._reconnect_after = time.monotonic() + 1.5
+            raise ProviderResponseError(_format_http_status_error(exc)) from exc
+        except httpx.RequestError as exc:
+            raise ProviderConnectionError("The local Ollama request failed.") from exc
+        finally:
+            if acquired:
+                _inference_slot.release()
+            _request_slots.release()
+
+    @asynccontextmanager
+    async def _client_session(self):
+        if self._async_client is not None:
+            yield self._async_client
+        else:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(self.timeout, connect=min(2.0, self.timeout)), trust_env=False
+            ) as client:
+                yield client
+
+    async def _async_post(self, path, payload):
+        async with self._inference(), self._client_session() as client:
+            response = await client.post(f"{self.base_url}{path}", json=payload)
+            response.raise_for_status()
+            return response
+
+    def _post(self, path: str, payload: dict[str, Any]) -> httpx.Response:
+        payload["options"] = _INFERENCE_OPTIONS
+        payload["keep_alive"] = _KEEP_ALIVE
+        if self._custom_client and self._async_client is None:
+            # The injected synchronous transport belongs to the embedding caller.
+            response = self._client.post(f"{self.base_url}{path}", json=payload)
+            response.raise_for_status()
+            return response
+
+        async def post():
+            check = _cancel_check.get()
+            if check is None:
+                return await self._async_post(path, payload)
+            check()
+            request = asyncio.create_task(self._async_post(path, payload))
+            try:
+                while not request.done():
+                    await asyncio.wait({request}, timeout=.05)
+                    check()
+                return request.result()
+            finally:
+                if not request.done():
+                    request.cancel()
+                # Retrieve any result or exception when cancellation wins the race.
+                with suppress(Exception, asyncio.CancelledError):
+                    await request
+
+        return asyncio.run(post())
+
+    def health(self) -> str:
+        """Query local reachability and installed model without scheduling inference."""
+        try:
+            installed = self.get_installed_models(timeout=2.0)
+        except ProviderError:
+            return f"{self.model} — Ollama is unreachable"
+        if self.model not in installed:
+            return f"{self.model} — Ollama is reachable, model is missing"
+        return f"{self.model} — Ollama is reachable, model is installed"
 
     def generate(self, prompt: str, system: str | None = None) -> str:
         """Send a single prompt to the local Ollama instance and return the generated text."""
-        url = f"{self.base_url}/api/generate"
         payload: dict[str, Any] = {
             "model": self.model,
             "prompt": prompt,
@@ -77,8 +169,7 @@ class OllamaProvider:
             payload["system"] = effective_system.strip()
 
         try:
-            response = self._client.post(url, json=payload)
-            response.raise_for_status()
+            response = self._post("/api/generate", payload)
         except httpx.ConnectError as exc:
             raise ProviderConnectionError(
                 f"Unable to connect to Ollama service at {self.base_url}. Ensure the service is active."
@@ -126,12 +217,10 @@ class OllamaProvider:
         if not messages:
             raise ProviderResponseError("Chat messages sequence cannot be empty.")
 
-        url = f"{self.base_url}/api/chat"
         payload = self._chat_payload(messages, system, stream=False)
 
         try:
-            response = self._client.post(url, json=payload)
-            response.raise_for_status()
+            response = self._post("/api/chat", payload)
         except httpx.ConnectError as exc:
             raise ProviderConnectionError(
                 f"Unable to connect to Ollama service at {self.base_url}. Ensure the service is active."
@@ -190,9 +279,12 @@ class OllamaProvider:
             yield self.chat(messages, system=system)
             return
         url = f"{self.base_url}/api/chat"
+        payload = self._chat_payload(messages, system, stream=True)
+        payload["options"] = _INFERENCE_OPTIONS
+        payload["keep_alive"] = _KEEP_ALIVE
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                async with client.stream("POST", url, json=self._chat_payload(messages, system, stream=True)) as response:
+            async with self._inference(), self._client_session() as client:
+                async with client.stream("POST", url, json=payload) as response:
                     if response.is_error:
                         await response.aread()
                         response.raise_for_status()
@@ -222,11 +314,11 @@ class OllamaProvider:
         except ValueError as exc:
             raise ProviderResponseError("Ollama returned a malformed streamed reply.") from exc
 
-    def get_installed_models(self) -> list[str]:
+    def get_installed_models(self, *, timeout: float | None = None) -> list[str]:
         """Query Ollama /api/tags and return a list of installed model names."""
         url = f"{self.base_url}/api/tags"
         try:
-            response = self._client.get(url)
+            response = self._client.get(url, timeout=timeout or self.timeout)
             response.raise_for_status()
         except httpx.ConnectError as exc:
             raise ProviderConnectionError(
@@ -332,7 +424,7 @@ class OllamaProvider:
                             response.raise_for_status()
                             return clock() <= effective_deadline
                     else:
-                        async with httpx.AsyncClient() as client:
+                        async with httpx.AsyncClient(trust_env=False) as client:
                             response = await client.post(url, json=payload)
                             response.raise_for_status()
                             return clock() <= effective_deadline

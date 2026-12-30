@@ -20,12 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 def create_model_provider(settings: Settings) -> LLMProvider:
-    return OllamaProvider(
-        base_url=settings.ollama_base_url,
-        model=settings.model_name,
-        timeout=settings.request_timeout_seconds,
-        system_prompt=settings.system_prompt or DEFAULT_SYSTEM_PROMPT,
-    )
+    return OllamaProvider.from_settings(settings)
 
 
 def format_memory_context(memories: list[Memory]) -> str:
@@ -58,6 +53,12 @@ class ConversationText:
 
     def resolve(self, prompt: str, *, turn: TextTurn) -> str:
         """Resolve a text request independently of its input and playback."""
+        from amane.agent.status_reports import named_status_request
+
+        status = named_status_request(prompt, self.agent_orchestrator.tool_registry)
+        if status is not None:
+            return status
+
         # 1. Direct command shortcuts (/search, /research, /jobs)
         if prompt.startswith("/search"):
             query = prompt[len("/search"):].strip()
@@ -95,11 +96,15 @@ class ConversationText:
                         settings=self.settings,
                     )
                     res = engine.research(question)
-                    response = res.rendered_answer
+                    from amane.reply import BilingualReply
+                    import re
+
+                    narration = re.sub(r"\[\d+\](?:,\s*)?", "", res.answer)
+                    response = BilingualReply(res.rendered_answer, narration.strip())
                 except Exception as exc:
                     response = f"Web research error: {exc}"
             else:
-                response = "[Error] Search API key is not configured. Set AMANE_TAVILY_API_KEY or AMANE_ENDLESS_SEARCH_KEY to enable web research."
+                response = "[Error] Search API key is not configured. Open Tools → Browser and Search Settings on the desktop, or configure a search provider in the terminal environment."
 
             return response
 
@@ -112,6 +117,17 @@ class ConversationText:
                 response = "[Error] Jobs execution tool is not available in registry."
 
             return response
+
+        from amane.discovery.live_career import live_career_reply, wants_live_jobs
+
+        if wants_live_jobs(prompt):
+            career = self.agent_orchestrator.tool_registry.get("job_search")
+            repo = getattr(career, "_repo", None)
+            return live_career_reply(
+                prompt, self.search_provider, cancel=turn.check_cancelled,
+                provider_name=getattr(self.search_provider, "display_name", None),
+                cached_count=len(repo.list_active_jobs()) if repo is not None else None,
+            )
 
         # 2. Check for actionable Agent task (inspection, files, research, career, multi-step)
         intent = self.agent_orchestrator.planner.classify_intent(prompt)

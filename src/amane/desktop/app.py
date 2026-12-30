@@ -6,7 +6,9 @@ protection, system logging, and event loop.
 
 from __future__ import annotations
 
+import faulthandler
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import signal
@@ -95,6 +97,27 @@ def check_and_acquire_single_instance(allow_multiple: bool = False) -> tuple[boo
     return True, mutex, activate_event
 
 
+class _DesktopLogFormatter(logging.Formatter):
+    """Keep worker diagnostics without writing prompts, URLs, or exception bodies."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        safe_formats = {
+            ("amane.desktop.backend_bridge", "Desktop speech %s completed: %d/%d frames at %d Hz, %d underruns"),
+            ("amane.desktop.backend_bridge", "Captured %.2fs of audio; dispatching transcription."),
+            ("amane.desktop.backend_bridge", "Japanese reply translation unavailable (%s)."),
+            ("amane.desktop.backend_bridge", "Local inference failed (%s)."),
+            ("amane.desktop.window_manager", "Experimental renderer active: %s (%s)."),
+        }
+        safe_message = (
+            record.getMessage()
+            if isinstance(record.msg, str) and (record.name, record.msg) in safe_formats
+            else f"Diagnostic at {record.filename}:{record.lineno}"
+        )
+        if record.exc_info:
+            safe_message += f" ({record.exc_info[0].__name__})"
+        return f"{self.formatTime(record)} [{record.levelname}] {record.name}: {safe_message}"
+
+
 def run_desktop_app(argv: Sequence[str] | None = None) -> int:
     """Run Amane Desktop Companion application."""
     args = list(argv) if argv is not None else sys.argv[1:]
@@ -106,6 +129,9 @@ def run_desktop_app(argv: Sequence[str] | None = None) -> int:
 
     root_logger = logging.getLogger()
     root_logger.setLevel(logging.INFO)
+    # Search queries can appear in provider request URLs, including private text.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     if not root_logger.handlers:
         logging.basicConfig(
             level=logging.INFO,
@@ -114,12 +140,15 @@ def run_desktop_app(argv: Sequence[str] | None = None) -> int:
     has_file_handler = any(isinstance(h, logging.FileHandler) for h in root_logger.handlers)
     if not has_file_handler:
         try:
-            fh = logging.FileHandler(log_file, encoding="utf-8")
+            fh = RotatingFileHandler(log_file, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
             fh.setLevel(logging.INFO)
-            fh.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+            fh.setFormatter(_DesktopLogFormatter())
             root_logger.addHandler(fh)
         except Exception as exc:
             logger.warning("Could not attach file handler for logging: %s", exc)
+
+    for handler in root_logger.handlers:
+        handler.setFormatter(_DesktopLogFormatter())
 
     logger.info("Starting Amane Desktop Companion...")
 
@@ -189,16 +218,28 @@ def run_desktop_app(argv: Sequence[str] | None = None) -> int:
 
     def _shutdown_signal_handler(signum: int, frame: Any) -> None:
         logger.info("Received signal %s; shutting down companion...", signum)
-        manager.shutdown()
+        QTimer.singleShot(0, manager.shutdown)
 
     signal.signal(signal.SIGINT, _shutdown_signal_handler)
     if sys.platform == "linux":
         signal.signal(signal.SIGTERM, _shutdown_signal_handler)
 
+    crash_log = None
+    try:
+        fd = os.open(log_dir / "companion-crash.log",
+                     os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        crash_log = os.fdopen(fd, "a")
+        faulthandler.enable(file=crash_log)
+    except OSError:
+        logger.warning("Could not open the private native crash log.")
+
     logger.info("Amane Desktop Companion is running.")
     try:
         exit_code = app.exec()
     finally:
+        if crash_log is not None:
+            faulthandler.disable()
+            crash_log.close()
         if activation is not None:
             activation.close()
         # Clean up Win32 synchronization objects on exit

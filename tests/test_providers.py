@@ -406,8 +406,8 @@ def test_chat_malformed_json_and_missing_content() -> None:
             provider.chat([{"role": "user", "content": "Hello"}])
 
 
-def test_ollama_http_status_error_extracts_json_error_detail() -> None:
-    """Verify HTTPStatusError extracts concise error detail from Ollama JSON error responses."""
+def test_ollama_http_status_error_does_not_expose_json_error_detail() -> None:
+    """Provider errors never display server-controlled response bodies."""
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             404,
@@ -417,7 +417,7 @@ def test_ollama_http_status_error_extracts_json_error_detail() -> None:
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     with OllamaProvider(client=client) as provider:
-        expected = "Ollama service returned HTTP status 404: model 'qwen2.5:3b' not found, try pulling it first"
+        expected = "Ollama service returned HTTP status 404."
         with pytest.raises(ProviderResponseError) as exc_info_gen:
             provider.generate("test")
         assert str(exc_info_gen.value) == expected
@@ -431,8 +431,8 @@ def test_ollama_http_status_error_extracts_json_error_detail() -> None:
         assert str(exc_info_models.value) == expected
 
 
-def test_ollama_http_status_error_sanitizes_and_caps_long_error() -> None:
-    """Verify HTTP error detail is capped to 200 characters and whitespace is collapsed."""
+def test_ollama_http_status_error_omits_long_error_body() -> None:
+    """Long server-side diagnostics are not shared with the desktop."""
     long_error = "This is a very long error message that repeats over and over again to test capping: " + ("x" * 250)
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -447,11 +447,7 @@ def test_ollama_http_status_error_sanitizes_and_caps_long_error() -> None:
         with pytest.raises(ProviderResponseError) as exc_info:
             provider.generate("test")
         err_msg = str(exc_info.value)
-        assert err_msg.startswith("Ollama service returned HTTP status 500: ")
-        # Detail prefix + capped detail (max 200) + '...'
-        detail_part = err_msg.removeprefix("Ollama service returned HTTP status 500: ")
-        assert len(detail_part) <= 200
-        assert detail_part.endswith("...")
+        assert err_msg == "Ollama service returned HTTP status 500."
 
 
 def test_ollama_http_status_error_ignores_html_payload() -> None:
@@ -630,8 +626,8 @@ def test_unload_model_handles_unexpected_non_json_body_safely() -> None:
         assert success is True
 
 
-def test_existing_generate_and_chat_payloads_omit_keep_alive() -> None:
-    """Verify regular generate() and chat() requests do not include keep_alive."""
+def test_generate_and_chat_use_the_same_resource_limits() -> None:
+    """Verify both request routes use the same bounded runner settings."""
     recorded_requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -647,9 +643,11 @@ def test_existing_generate_and_chat_payloads_omit_keep_alive() -> None:
 
     assert len(recorded_requests) == 2
     gen_payload = json.loads(recorded_requests[0].content)
-    assert "keep_alive" not in gen_payload
+    assert gen_payload["keep_alive"] == "90s"
+    assert gen_payload["options"] == {"num_ctx": 4096, "num_predict": 1024, "num_thread": 4}
     chat_payload = json.loads(recorded_requests[1].content)
-    assert "keep_alive" not in chat_payload
+    assert chat_payload["keep_alive"] == "90s"
+    assert chat_payload["options"] == {"num_ctx": 4096, "num_predict": 1024, "num_thread": 4}
 
 
 def test_unload_model_bounded_wait_on_real_local_hanging_socket() -> None:
@@ -827,3 +825,34 @@ def test_live_ollama_generate() -> None:
         reply = provider.generate("Reply with 'TEST_OK' and nothing else.")
         assert isinstance(reply, str)
         assert len(reply.strip()) > 0
+
+
+def test_cancelling_request_releases_the_single_inference_slot():
+    async def scenario():
+        entered = asyncio.Event()
+        finish = asyncio.Event()
+        requests = []
+
+        async def dispatch(request):
+            requests.append(request)
+            if len(requests) == 1:
+                entered.set()
+                await finish.wait()
+            return httpx.Response(200, json={"response": "Recovered response"})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(dispatch)) as client:
+            provider = OllamaProvider(async_client=client)
+            first = asyncio.create_task(provider._async_post("/api/generate", {"model": provider.model}))
+            await asyncio.wait_for(entered.wait(), 1)
+            second = asyncio.create_task(provider._async_post("/api/generate", {"model": provider.model}))
+            await asyncio.sleep(.08)
+            assert len(requests) == 1
+            with pytest.raises(ProviderTimeoutError, match="busy"):
+                await provider._async_post("/api/generate", {})
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            reply = await asyncio.wait_for(second, 1)
+            assert reply.json()["response"] == "Recovered response"
+
+    asyncio.run(scenario())

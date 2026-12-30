@@ -21,7 +21,7 @@ from amane.agent.models import (
     TaskStep,
 )
 from amane.agent.file_access import FileAccessError
-from amane.agent.permissions import PermissionDeniedError, PermissionManager
+from amane.agent.permissions import PermissionDeniedError, PermissionManager, ToolCategory
 from amane.agent.tools import ToolError, ToolRegistry, ToolValidationError
 from amane.storage.career_repository import JobNotFoundError
 
@@ -38,10 +38,12 @@ class TaskExecutor:
         tool_registry: ToolRegistry,
         permission_manager: PermissionManager,
         progress_callback: ProgressCallback | None = None,
+        checkpoint: Callable[[TaskPlan], None] | None = None,
     ) -> None:
         self.tool_registry = tool_registry
         self.permission_manager = permission_manager
         self.progress_callback = progress_callback
+        self._checkpoint = checkpoint or (lambda _plan: None)
         self._cancelled = False
         self._cancelled_tasks: set[str] = set()
 
@@ -72,6 +74,8 @@ class TaskExecutor:
         """Execute all steps in plan in topological/dependency order."""
         t0 = time.perf_counter()
         step_results: list[StepResult] = []
+        if plan.status != TaskStatus.PENDING:
+            raise ValueError("This task is closed or paused. Inspect its recorded outcome before planning another action.")
 
         if self.is_task_cancelled(plan.id):
             plan.status = TaskStatus.CANCELLED
@@ -79,6 +83,7 @@ class TaskExecutor:
             for s in plan.steps:
                 if s.status == StepStatus.PENDING:
                     s.status = StepStatus.SKIPPED
+            self._checkpoint(plan)
             return TaskExecutionResult(
                 task_id=plan.id,
                 goal=plan.goal,
@@ -89,6 +94,7 @@ class TaskExecutor:
             )
 
         plan.status = TaskStatus.RUNNING
+        self._checkpoint(plan)
 
         self._emit_progress(
             None, f"Beginning execution of task '{plan.id}': {plan.goal}"
@@ -101,6 +107,7 @@ class TaskExecutor:
                 for s in plan.steps:
                     if s.status == StepStatus.PENDING:
                         s.status = StepStatus.SKIPPED
+                self._checkpoint(plan)
                 return TaskExecutionResult(
                     task_id=plan.id,
                     goal=plan.goal,
@@ -116,6 +123,7 @@ class TaskExecutor:
                 break
 
             result = self._execute_step(step, plan=plan)
+            self._checkpoint(plan)
             step_results.append(result)
 
             if self.is_task_cancelled(plan.id):
@@ -125,6 +133,7 @@ class TaskExecutor:
                 plan.status = TaskStatus.FAILED
                 plan.error_message = result.error_message
                 plan.completed_at = datetime.now(timezone.utc).isoformat()
+                self._checkpoint(plan)
                 return TaskExecutionResult(
                     task_id=plan.id,
                     goal=plan.goal,
@@ -138,6 +147,7 @@ class TaskExecutor:
         total_time = round(time.perf_counter() - t0, 3)
         plan.status = TaskStatus.COMPLETED
         plan.completed_at = datetime.now(timezone.utc).isoformat()
+        self._checkpoint(plan)
         summary = f"Successfully executed all {len(plan.steps)} steps for task '{plan.goal}'."
 
         self._emit_progress(None, f"[Completed] {summary} (Duration: {total_time}s)")
@@ -627,7 +637,16 @@ class TaskExecutor:
             step.result = StepResult(success=False, error_message=f"Parameter validation error: {val_exc}")
             return step.result
 
-        # Execution loop with retry policy
+        # Record the attempt before crossing the boundary. If the process stops
+        # here, the outcome may be unknown and this plan cannot be replayed.
+        if plan is not None:
+            self._checkpoint(plan)
+        if self.is_task_cancelled(plan.id if plan else None):
+            step.status = StepStatus.SKIPPED
+            step.result = StepResult(success=False, error_message="Task cancelled before tool execution.")
+            return step.result
+
+        # Only read-only tools may retry an ambiguous failure.
         attempt = 0
         last_error = None
 
@@ -656,9 +675,10 @@ class TaskExecutor:
                     step.id,
                     attempt,
                     step.max_retries + 1,
-                    exc,
+                    type(exc).__name__,
                 )
-                if getattr(tool, "no_retry", False) or self._is_non_retryable(exc):
+                if (tool.category != ToolCategory.CATEGORY_A_READ_ONLY or getattr(tool, "no_retry", False)
+                        or self._is_non_retryable(exc) or self.is_task_cancelled(plan.id if plan else None)):
                     logger.info("Deterministic non-retryable failure detected for step '%s'; halting retries immediately.", step.id)
                     dur = round(time.perf_counter() - t_step0, 3)
                     step.status = StepStatus.FAILED

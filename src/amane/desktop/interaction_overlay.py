@@ -110,6 +110,7 @@ class InteractionOverlay(QWidget):
         for label, command in (
             ("Command help", "/tools"),
             ("Laptop diagnostics", "/diagnostics"),
+            ("Browser and Search Settings…", "/provider-settings"),
             ("Inspect a Python file", "/select-python-file"),
             ("Read a local document", "/select-document"),
         ):
@@ -219,9 +220,13 @@ class InteractionOverlay(QWidget):
 
         self.prompt_input = QLineEdit(self.card)
         self.prompt_input.setObjectName("promptInput")
+        self.prompt_input.setAccessibleName("Message Amane")
         self.prompt_input.setPlaceholderText("Ask Amane anything, or press Alt+A...")
         self.prompt_input.returnPressed.connect(self._on_submit)
         input_layout.addWidget(self.prompt_input, stretch=1)
+        send_button = QPushButton("Send", self.card)
+        send_button.clicked.connect(self._on_submit)
+        input_layout.addWidget(send_button)
 
         self.lang_btn = QPushButton("🇺🇸 EN", self.card)
         self.lang_btn.setObjectName("langButton")
@@ -395,14 +400,24 @@ class InteractionOverlay(QWidget):
         """Backward-compatible alias for set_conversation_mode_ui."""
         self.set_conversation_mode_ui(lang)
 
-    def expand_from(self, companion_rect: QRect, screen_rect: QRect, animate: bool = True) -> None:
+    def expand_from(
+        self, companion_rect: QRect, screen_rect: QRect, animate: bool = True, *,
+        size: tuple[int, int] = (360, 440), compositor_placed: bool = False,
+    ) -> None:
         """Position and smoothly expand overlay adjacent to companion window."""
         self._is_expanded = True
-        overlay_w = 360
-        overlay_h = 440
-        self.setFixedSize(overlay_w, overlay_h)
-
         margin = 12
+        overlay_w = min(max(260, size[0]), max(1, screen_rect.width() - 2 * margin))
+        overlay_h = min(max(220, size[1]), max(1, screen_rect.height() - 2 * margin))
+        if overlay_w + companion_rect.width() + margin > screen_rect.width():
+            overlay_h = min(overlay_h, max(1, screen_rect.height() - companion_rect.height() - margin))
+        self.resize(overlay_w, overlay_h)
+        self.setFixedSize(overlay_w, overlay_h)
+        if compositor_placed:
+            self.show()
+            self.prompt_input.setFocus()
+            return
+
         if companion_rect.left() - overlay_w - margin >= screen_rect.left():
             target_x = companion_rect.left() - overlay_w - margin
         else:

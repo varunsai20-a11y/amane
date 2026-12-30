@@ -90,6 +90,39 @@ def translate_japanese_to_english(
         return f"[Translation unavailable] {clean_text}"
 
 
+_NUMBER = re.compile(r"[+−-]?\d[\d,]*(?:\.\d+)?")
+_TECHNICAL = re.compile(r"\b(?:CPU|GPU|RAM|VRAM|API|HTTPS?|SQL|Python|JavaScript|KDE|Wayland|pathlib)\b", re.I | re.ASCII)
+
+
+def translate_readout_to_japanese(text: str, provider: Any) -> str:
+    """Verify that a general model translation retains the source quantities and terms."""
+    import unicodedata
+
+    def numbers(value: str) -> set[str]:
+        return {token.replace(",", "").replace("−", "-")
+                for token in _NUMBER.findall(unicodedata.normalize("NFKC", value))}
+
+    expected_numbers = numbers(text)
+    expected_terms = {term.casefold() for term in _TECHNICAL.findall(text)}
+    literals = dict.fromkeys(re.findall(_TECHNICAL, text) + sorted(expected_numbers))
+    required = ", ".join(literals)
+    prompt = f"次の原文を日本語に訳してください。必ず残す表記: {required or 'なし'}\n\n原文:\n{text}"
+    result = provider.generate(
+        prompt,
+        system="あなたは日英翻訳者です。原文の自然な日本語訳だけを書いてください。"
+               "数値は変更せず半角で書き、必ず残す表記は翻訳せずそのまま使ってください。",
+    ).strip()
+    if not has_japanese_text(result):
+        raise ValueError("No Japanese translation was returned.")
+
+    actual_numbers = numbers(result)
+    actual_terms = {term.casefold() for term in _TECHNICAL.findall(result)}
+    # Rephrasing can remove a repeated mention without losing that value.
+    if expected_numbers != actual_numbers or not expected_terms <= actual_terms:
+        raise ValueError("Japanese translation could not preserve all numbers and terms.")
+    return result
+
+
 def chunk_subtitle_text(text: str, max_chunk_chars: int = 80) -> list[str]:
     """Break long subtitle text into readable sentence or clause chunks.
 

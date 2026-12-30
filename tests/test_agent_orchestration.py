@@ -472,6 +472,37 @@ class TestTaskExecution:
         assert plan.steps[0].retry_count == 1
         assert any("[Retry 1]" in m for m in progress_msgs)
 
+    def test_interrupted_consequential_step_is_not_replayed(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        memory = TaskMemoryManager(conn)
+        tool = MagicMock(spec=BaseTool)
+        tool.name = "submit_fixture"
+        tool.category = ToolCategory.CATEGORY_C_CONSEQUENTIAL
+        tool.parameters_schema = {"type": "object", "properties": {}}
+        tool.validate.return_value = {}
+        registry = ToolRegistry()
+        registry.register(tool)
+        plan = TaskPlan(goal="Fixture action", steps=[TaskStep(tool_name=tool.name)])
+
+        def lost_connection(_args):
+            saved = memory.get_task(plan.id)
+            assert saved.steps[0].status == StepStatus.IN_PROGRESS
+            raise SystemExit("simulated loss before result checkpoint")
+
+        tool.execute.side_effect = lost_connection
+        executor = TaskExecutor(registry, PermissionManager(confirmation_callback=lambda *_: True),
+                                checkpoint=memory.save_task)
+        with pytest.raises(SystemExit):
+            executor.execute_plan(plan)
+        conn.execute("UPDATE agent_task_owners SET process_started = 0")
+        conn.commit()
+        [recovered] = memory.recover_interrupted_tasks()
+        assert recovered.steps[0].status == StepStatus.IN_PROGRESS
+        with pytest.raises(ValueError, match="paused"):
+            executor.execute_plan(recovered)
+        tool.execute.assert_called_once()
+
     def test_unrecoverable_failure_halts_plan(self) -> None:
         mock_tool = MagicMock(spec=BaseTool)
         mock_tool.name = "failing_tool"
@@ -610,7 +641,11 @@ class TestTaskMemory:
         )
         mem_mgr.save_task(running_plan)
 
-        # On restart/recovery
+        # Another client must not pause a task owned by a live process.
+        assert mem_mgr.recover_interrupted_tasks() == []
+        conn.execute("UPDATE agent_task_owners SET process_started = 0")
+        conn.commit()
+        # A stale owner does not match the currently running process.
         recovered = mem_mgr.recover_interrupted_tasks()
         assert len(recovered) == 1
         assert recovered[0].id == running_plan.id

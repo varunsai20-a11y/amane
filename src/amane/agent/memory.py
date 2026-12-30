@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+
+import psutil
 from typing import Any
 
 from amane.agent.models import (
@@ -50,6 +52,12 @@ CREATE TABLE IF NOT EXISTS agent_task_steps (
     FOREIGN KEY (task_id) REFERENCES agent_tasks(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS agent_task_owners (
+    task_id TEXT PRIMARY KEY,
+    pid INTEGER NOT NULL,
+    process_started REAL NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_agent_tasks_status
     ON agent_tasks (status);
 
@@ -68,6 +76,8 @@ class TaskMemoryManager:
     ) -> None:
         self.conn = conn
         self.conversation_repo = conversation_repo
+        owner = psutil.Process()
+        self._owner = (owner.pid, owner.create_time())
         self.init_schema()
 
     def init_schema(self) -> None:
@@ -93,6 +103,14 @@ class TaskMemoryManager:
                     plan.error_message,
                 ),
             )
+
+            if plan.status == TaskStatus.RUNNING:
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO agent_task_owners VALUES (?, ?, ?)",
+                    (plan.id, *self._owner),
+                )
+            else:
+                self.conn.execute("DELETE FROM agent_task_owners WHERE task_id = ?", (plan.id,))
 
             # Update steps
             for s in plan.steps:
@@ -209,18 +227,35 @@ class TaskMemoryManager:
 
     def recover_interrupted_tasks(self) -> list[TaskPlan]:
         """Find tasks interrupted by application exit or restart and transition to PAUSED."""
-        cur = self.conn.execute(
-            "SELECT id FROM agent_tasks WHERE status = ?",
+        rows = self.conn.execute(
+            """SELECT tasks.id, owners.pid, owners.process_started
+               FROM agent_tasks AS tasks LEFT JOIN agent_task_owners AS owners ON owners.task_id = tasks.id
+               WHERE tasks.status = ?""",
             (TaskStatus.RUNNING.value,),
-        )
-        recovered: list[TaskPlan] = []
-        for r in cur.fetchall():
-            plan = self.get_task(r["id"])
-            if plan:
-                plan.status = TaskStatus.PAUSED
-                self.save_task(plan)
-                recovered.append(plan)
-                logger.info("Recovered interrupted task '%s' to PAUSED state.", plan.id)
+        ).fetchall()
+        recovered = []
+        for row in rows:
+            if row["pid"] is not None:
+                try:
+                    if psutil.Process(row["pid"]).create_time() == row["process_started"]:
+                        continue
+                except psutil.AccessDenied:
+                    continue
+                except psutil.NoSuchProcess:
+                    pass
+            with self.conn:
+                updated = self.conn.execute(
+                    """UPDATE agent_tasks SET status = ?, error_message = ?
+                       WHERE id = ? AND status = ?""",
+                    (TaskStatus.PAUSED.value,
+                     "Interrupted. Inspect in-progress steps before starting another action.",
+                     row["id"], TaskStatus.RUNNING.value),
+                )
+                if updated.rowcount:
+                    self.conn.execute("DELETE FROM agent_task_owners WHERE task_id = ?", (row["id"],))
+            if updated.rowcount:
+                recovered.append(self.get_task(row["id"]))
+                logger.info("Recovered an interrupted task to PAUSED state.")
         return recovered
 
     def retrieve_context_summary(self, max_tasks: int = 3) -> str:

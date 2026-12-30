@@ -5,7 +5,7 @@ import contextlib
 from pathlib import Path
 import sys
 
-from amane.browser.routing import BrowserUnavailable
+from amane.browser.routing import BrowserUnavailable, UnsupportedDocument
 from amane.discovery.network import validate_target_url
 
 MAX_OUTPUT = 256 * 1024
@@ -67,7 +67,7 @@ class ObscuraTextReader:
                     raise ObscuraFetchError("Obscura could not complete the public request.")
                 text = output.decode("utf-8", errors="replace").strip()
                 if not text:
-                    raise ObscuraFetchError("Obscura returned no readable text.")
+                    raise UnsupportedDocument("Obscura returned no readable text.")
                 return text
         except TimeoutError:
             raise ObscuraFetchError("Obscura exceeded its request deadline.") from None

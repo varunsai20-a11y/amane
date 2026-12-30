@@ -53,6 +53,7 @@ class AgentOrchestrator:
             tool_registry=self.tool_registry,
             permission_manager=self.permission_manager,
             progress_callback=self.progress_callback,
+            checkpoint=task_memory.save_task if task_memory is not None else None,
         )
 
         self._active_plan: TaskPlan | None = None

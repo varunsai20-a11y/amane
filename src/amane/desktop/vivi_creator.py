@@ -4,7 +4,7 @@ import math
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QSlider, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -62,13 +62,11 @@ class ViviCreator(QDialog):
                 section.addRow(button)
             style_key = {"Hair": "hair_style", "Clothing": "outfit"}.get(label)
             if style_key:
-                selector = QComboBox()
-                selector.addItem("Original Vivi")
-                identifier, style_label = STYLES[style_key]
-                selector.addItem(style_label, identifier)
-                selector.currentIndexChanged.connect(self.record_edit)
+                _, style_label = STYLES[style_key]
+                selector = QCheckBox(style_label)
+                selector.toggled.connect(self.record_edit)
                 self.styles[style_key] = selector
-                section.addRow("Style", selector)
+                section.addRow(selector)
                 materials += (style_key,)
             reset = QPushButton("Reset category")
             reset.clicked.connect(lambda _checked, keys=geometry + materials: self.apply(
@@ -163,8 +161,8 @@ class ViviCreator(QDialog):
         if accessory is not None:
             values[accessory] = True
         for key, selector in self.styles.items():
-            if selector.currentData() is not None:
-                values[key] = selector.currentData()
+            if selector.isChecked():
+                values[key] = STYLES[key][0]
         return values
 
     def choose_colour(self, key):
@@ -186,7 +184,7 @@ class ViviCreator(QDialog):
         self.hair_pin.blockSignals(previous)
         for key, selector in self.styles.items():
             previous = selector.blockSignals(True)
-            selector.setCurrentIndex(0 if key not in values else selector.findData(values[key]))
+            selector.setChecked(values.get(key) == STYLES[key][0])
             selector.blockSignals(previous)
         for key, slider in self.sliders.items():
             number = round(values.get(key, 0) * 100)

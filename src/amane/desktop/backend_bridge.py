@@ -18,6 +18,8 @@ Integrates the floating desktop companion with:
 from __future__ import annotations
 
 import logging
+import os
+import re
 import sys
 import threading
 import time
@@ -40,6 +42,7 @@ from amane.desktop.settings import CompanionSettings
 from amane.translation import translate_japanese_to_english
 from amane.persona import DEFAULT_SYSTEM_PROMPT
 from amane.providers.base import LLMProvider, ProviderError
+from amane.providers.ollama import inference_cancellation
 from amane.storage.db import connect_db
 from amane.storage.repository import ConversationRepository, MemoryRepository
 from amane.voice.audio_output import AudioOutput
@@ -117,22 +120,9 @@ class DesktopBackendBridge(QObject):
         self.provider = provider or create_model_provider(self.settings)
         self._translate_subtitle = lambda text: translate_japanese_to_english(text, provider=self.provider)
 
-        # Search Provider (Tavily or Endless)
         self.search_provider = None
-        tavily_key = getattr(self.settings, "tavily_api_key", None)
-        endless_key = getattr(self.settings, "endless_search_key", None)
-        if tavily_key:
-            try:
-                from amane.research.tavily import TavilySearchProvider
-                self.search_provider = TavilySearchProvider(api_key=tavily_key)
-            except Exception as exc:
-                logger.warning("Could not initialize TavilySearchProvider: %s", exc)
-        elif endless_key:
-            try:
-                from amane.research.endless import EndlessSearchProvider
-                self.search_provider = EndlessSearchProvider(api_key=endless_key)
-            except Exception as exc:
-                logger.warning("Could not initialize EndlessSearchProvider: %s", exc)
+        self._search_status = {}
+        self.reload_search_providers()
 
         # Career Repository
         self.career_repo = None
@@ -197,9 +187,15 @@ class DesktopBackendBridge(QObject):
 
         # Threading executor and control flags
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="AmaneDesktopWorker")
+        self._speech_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="AmaneDesktopSpeech")
+        self._local_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="AmaneDesktopLocal")
         self._local_tool_slot = threading.Lock()
+        from amane.desktop.background_reads import BackgroundReads
+
+        self._background_reads = BackgroundReads(lambda text: self.message_received.emit("assistant", text))
         self._stop_requested = threading.Event()
         self._speech_cancelled = threading.Event()
+        self._speech_revision = 0
         self._speech_preview = False
         self._is_recording = False
         self._is_generating = False
@@ -313,18 +309,109 @@ class DesktopBackendBridge(QObject):
     # Text Turn Execution
     # -------------------------------------------------------------------------
 
+    def reload_search_providers(self) -> None:
+        from amane.agent.tools import WebSearchTool
+        from amane.research.endless import EndlessSearchProvider
+        from amane.research.keyring import SearchKeyringError, search_key
+        from amane.research.tavily import TavilySearchProvider
+
+        selected = None
+        selection = None
+        status = {}
+        for name, setting, provider_type in (
+            ("tavily", "tavily_api_key", TavilySearchProvider),
+            ("endless", "endless_search_key", EndlessSearchProvider),
+        ):
+            key = getattr(self.settings, setting, None)
+            source = "environment"
+            if not key:
+                try:
+                    key = search_key(name)
+                    source = "keyring"
+                except SearchKeyringError:
+                    status[name] = "Keyring unavailable or locked"
+                    continue
+            if not key:
+                status[name] = "Not configured"
+            elif selected is None:
+                try:
+                    selected = provider_type(api_key=key, timeout=self.settings.search_timeout_seconds,
+                                             max_results=self.settings.max_search_results)
+                except (OSError, ValueError, ImportError) as exc:
+                    logger.warning("Could not initialize %s search (%s).", name, type(exc).__name__)
+                    status[name] = "Configured but unavailable"
+                    continue
+                selection = (name, source)
+                status[name] = f"Selected ({source}); authentication checked on the next search"
+            else:
+                status[name] = f"Configured ({source}); not selected"
+        if selected is not None and selection is not None:
+            from amane.research.observed import ObservedSearchProvider
+
+            name, source = selection
+            selected = ObservedSearchProvider(
+                selected,
+                lambda outcome: status.__setitem__(name, f"Selected ({source}); {outcome}"),
+                display_name=name.title(),
+            )
+        self.search_provider = selected
+        self._search_status = status
+        orchestrator = getattr(self, "agent_orchestrator", None)
+        if orchestrator is not None:
+            orchestrator.tool_registry.register(WebSearchTool(selected))
+
     def submit_local_tool(self, command: str, argument: str = "", *, selected_file: str | None = None) -> None:
         from amane.desktop.local_tools import run_local_tool
+        from amane.discovery.network import DiscoverySecurityError
 
         if not self._local_tool_slot.acquire(blocking=False):
             self.message_received.emit("assistant", "A local tool is already running.")
             return
 
+        audible = command in {"/weather", "/system", "/diagnostics", "/read-public"}
+        if audible:
+            self._stop_requested.clear()
+        revision = self._speech_revision
+
         def read():
             try:
-                result = run_local_tool(command, argument, self.agent_orchestrator.tool_registry,
-                                        selected_file=selected_file)
+                if command == "/providers":
+                    from amane.browser.configuration import BrowserConfiguration
+
+                    config = BrowserConfiguration.load().effective()
+                    mcp = sum(tool.name.startswith("mcp__")
+                              for tool in self.agent_orchestrator.tool_registry.list_tools())
+                    screen = ("Experimental opt-in (live capture is unverified)"
+                              if os.environ.get("AMANE_EXPERIMENTAL_SCREEN_OCR") == "1" else "Disabled")
+                    obscura = "Executable ready" if config.available(config.obscura) else "Not configured or unavailable"
+                    chromium = ("Executable ready" if config.available(config.chromium)
+                                else "Uses the matching installed Playwright browser, if available")
+                    http = f"{len(config.hosts)} allowed public hosts" if config.hosts else "No public hosts allowed"
+                    probe = getattr(self.provider, "health", None)
+                    local_model = probe() if callable(probe) else "Health unavailable"
+                    result = (f"Local LLM: {local_model}\n"
+                              f"Tavily adapter: installed. {self._search_status.get('tavily', 'Unavailable')}\n"
+                              f"Endless adapter: installed. {self._search_status.get('endless', 'Unavailable')}\n"
+                              f"HTTP: {http}\nObscura: {obscura}\nChromium: {chromium}\n"
+                              f"MCP tools: {mcp} registered\nScreen OCR: {screen}\n"
+                              "Desktop hands-free wake: Disabled")
+                elif command in {"/remember", "/memories"}:
+                    from amane.cli import handle_memories_command, handle_remember_command
+
+                    lines = []
+                    handler = handle_remember_command if command == "/remember" else handle_memories_command
+                    handler(argument, self.repository, lines.append)
+                    result = "\n".join(lines)
+                else:
+                    result = run_local_tool(command, argument, self.agent_orchestrator.tool_registry,
+                                            selected_file=selected_file)
                 self.message_received.emit("assistant", result)
+                if audible and revision == self._speech_revision:
+                    self._queue_speech(result, tool_result=True)
+            except DiscoverySecurityError:
+                self.message_received.emit(
+                    "assistant", "Public browser safety policy refused the request. Only allowed public HTTPS hosts can be read."
+                )
             except (OSError, RuntimeError, ValueError, ImportError) as error:
                 self.message_received.emit("assistant", str(error))
             except Exception:
@@ -334,7 +421,7 @@ class DesktopBackendBridge(QObject):
                 self._local_tool_slot.release()
 
         try:
-            self._executor.submit(read)
+            self._local_executor.submit(read)
         except RuntimeError:
             self._local_tool_slot.release()
 
@@ -346,9 +433,22 @@ class DesktopBackendBridge(QObject):
         from amane.desktop.local_tools import COMMANDS
 
         parts = clean_prompt.split(maxsplit=1)
-        if parts[0] in COMMANDS:
-            self.submit_local_tool(parts[0], parts[1] if len(parts) == 2 else "")
+        argument = parts[1] if len(parts) == 2 else ""
+        if parts[0] == "/run-public":
+            self._background_reads.start(argument)
             return
+        if parts[0] == "/tasks":
+            self._background_reads.command(argument)
+            return
+        if parts[0] in COMMANDS:
+            self.submit_local_tool(parts[0], argument)
+            return
+        from amane.agent.status_reports import status_command
+
+        if (status := status_command(clean_prompt)) is not None:
+            self.submit_local_tool(*status)
+            return
+        self._speech_revision += 1
         self._speech_cancelled.set()
 
         # Barge-in: immediately cancel active playback before starting new turn
@@ -382,17 +482,16 @@ class DesktopBackendBridge(QObject):
                 finally:
                     self._turn_worker.turn = None
             if turn is self._active_turn:
-                self._handle_spoken_response_if_applicable(response)
+                self._queue_speech(response, tool_result=prompt.startswith(("/jobs ", "/research ", "/search ")))
         except TurnCancelled:
             pass
         except ProviderError as exc:
             if turn is not self._active_turn:
                 return
             has_error = True
-            logger.error("LLM Provider error: %s", exc)
+            logger.warning("Local inference failed (%s).", type(exc).__name__)
             err_msg = f"[Ollama Service Error] {exc}"
             self.error_occurred.emit(err_msg)
-            self.message_received.emit("assistant", err_msg)
             self.state_changed.emit(CharacterState.ERROR)
         except Exception as exc:
             if turn is not self._active_turn:
@@ -439,8 +538,68 @@ class DesktopBackendBridge(QObject):
         threading.Thread(target=speak, name="AmaneSpeechPreview", daemon=True).start()
         return True
 
+    def _queue_speech(self, text: str, *, tool_result: bool = False) -> None:
+        if self._is_recording or self._stop_requested.is_set():
+            return
+        request = threading.Event()
+        self._speech_cancelled.set()
+        self._speech_cancelled = request
+        mode = self.conversation_mode
+
+        def check_speech_cancelled():
+            if request.is_set():
+                raise TurnCancelled()
+
+        def speak():
+            if request.is_set():
+                return
+            from amane.reply import BilingualReply
+
+            language = mode
+            subtitles = None
+            if isinstance(text, BilingualReply) and text.japanese is not None:
+                prepared = text.japanese if mode == "ja" else text.english
+                if mode == "ja":
+                    subtitles = text.english
+            else:
+                source = text.english if isinstance(text, BilingualReply) else text
+                prepared = re.sub(r"https?://[^\s]+", "", source).strip() if tool_result else source.strip()
+                prepared = re.sub(r"(?m)^[\s#*•-]+", "", prepared)
+                if len(prepared) > 700:
+                    prepared = prepared[:700].rsplit(maxsplit=1)[0].rstrip(",;:") + "."
+                if mode == "ja" and prepared and not is_synthesizable_by_voicevox(prepared):
+                    subtitles = prepared
+                    try:
+                        from amane.translation import translate_readout_to_japanese
+
+                        with inference_cancellation(check_speech_cancelled):
+                            prepared = translate_readout_to_japanese(prepared, self.provider)
+                    except Exception as exc:
+                        if request.is_set():
+                            return
+                        logger.warning("Japanese reply translation unavailable (%s).", type(exc).__name__)
+                        fallback = self.companion_settings.voice["translation_fallback"]
+                        if fallback == "text":
+                            self.error_occurred.emit("Japanese translation is unavailable. Showing the original text.")
+                            return
+                        if fallback == "english":
+                            self.message_received.emit("assistant", "Japanese translation is unavailable. Playing the configured English fallback.")
+                            language, prepared, subtitles = "en", subtitles, None
+                        else:
+                            prepared = "日本語に翻訳できませんでした。回答は画面でご確認ください。"
+                            subtitles = "Japanese translation is unavailable. Please read the reply on screen."
+            if prepared and not request.is_set():
+                self._handle_spoken_response_if_applicable(
+                    prepared, language=language, subtitles=subtitles, request=request,
+                )
+
+        try:
+            self._speech_executor.submit(speak)
+        except RuntimeError:
+            logger.debug("Speech was not queued during shutdown.")
+
     def _handle_spoken_response_if_applicable(self, response_text: str, *,
-                                              language=None, subtitles=None) -> None:
+                                              language=None, subtitles=None, request=None) -> None:
         """Handle automatic speech synthesis and synchronized English subtitles for every response."""
         if self._stop_requested.is_set():
             return
@@ -448,13 +607,19 @@ class DesktopBackendBridge(QObject):
         clean_text = (response_text or "").strip()
         if not clean_text:
             return
-        self._speech_cancelled.set()
-        request = self._speech_cancelled = threading.Event()
+        if request is None:
+            self._speech_cancelled.set()
+            request = self._speech_cancelled = threading.Event()
 
         mode = language or getattr(self.companion_settings, "conversation_mode", "en")
 
         if issubclass(type(self.audio_output), AudioOutput):
-            self._play_timed_speech(clean_text, mode, request, subtitles)
+            def check_captions_cancelled():
+                if request.is_set():
+                    raise TurnCancelled()
+
+            with inference_cancellation(check_captions_cancelled):
+                self._play_timed_speech(clean_text, mode, request, subtitles)
             return
 
         if mode == "ja":
@@ -579,11 +744,24 @@ class DesktopBackendBridge(QObject):
         audio, cues = [], []
         frames = 0
         rate = None
+        phrases = phrases[:12]
         try:
+            if sys.platform == "linux" and isinstance(english_tts, PiperSpeechRuntime):
+                from amane.voice.desktop_synthesis import synthesize
+
+                produced = synthesize(phrases, mode, preferences, english_tts.model, request)
+                if produced is None or request.is_set():
+                    return
+                rate, isolated_buffers = produced
+            else:
+                isolated_buffers = None
+
             for index, phrase in enumerate(phrases):
                 if request.is_set() or self._stop_requested.is_set():
                     return
-                if japanese:
+                if isolated_buffers is not None:
+                    pcm, phrase_rate = isolated_buffers[index], rate
+                elif japanese:
                     result = self.synthesis_service.synthesize(
                         phrase, speaker_id=preferences["japanese_style"],
                         speed=preferences["speed"], volume=preferences["volume"],
@@ -597,23 +775,28 @@ class DesktopBackendBridge(QObject):
                         phrase, voice_name=preferences["windows_voice"] or None,
                         speed=preferences["speed"], volume=preferences["volume"],
                     )
-                if not result.success or not result.audio_data.size:
-                    raise RuntimeError(result.error_message or "No speech audio was produced.")
-                if rate is not None and rate != result.sample_rate:
+                if isolated_buffers is None:
+                    if not result.success or not result.audio_data.size:
+                        raise RuntimeError(result.error_message or "No speech audio was produced.")
+                    pcm, phrase_rate = result.audio_data, result.sample_rate
+                if rate is not None and rate != phrase_rate:
                     raise RuntimeError("Speech sample rate changed between phrases.")
-                rate = result.sample_rate
+                rate = phrase_rate
                 caption = phrase
                 if len(subtitle_phrases) == len(phrases):
                     caption = subtitle_phrases[index]
-                elif translated:
+                elif translated and not subtitles:
                     caption = self._translate_subtitle(phrase)
-                pcm = result.audio_data
                 cues.append(phrase_cue(pcm, rate, frames, caption, translated))
                 audio.append(pcm)
                 frames += pcm.size
 
             if request.is_set() or self._stop_requested.is_set():
                 return
+            if subtitles and len(subtitle_phrases) != len(phrases):
+                from amane.voice.subtitle_timeline import SpeechCue
+
+                cues = [SpeechCue(cues[0].start_frame, frames, subtitles, japanese)]
             self.audio_output.play_speech(np.concatenate(audio), rate, cancelled=request, cues=cues)
             if request.is_set():
                 return
@@ -625,6 +808,13 @@ class DesktopBackendBridge(QObject):
                 if time.monotonic() >= deadline:
                     self.audio_output.stop()
                     break
+            metrics = self.audio_output.last_speech_metrics or {}
+            if not request.is_set() and metrics.get("error"):
+                self.error_occurred.emit(f"Speech playback error: {metrics['error']}")
+            elif not request.is_set() and metrics:
+                logger.info("Desktop speech %s completed: %d/%d frames at %d Hz, %d underruns",
+                            mode, metrics["submitted_frames"], metrics["total_frames"],
+                            metrics["sample_rate"], metrics["underflows"])
         except Exception as exc:
             if not request.is_set():
                 logger.warning("Timed speech failed: %s", exc)
@@ -765,6 +955,7 @@ class DesktopBackendBridge(QObject):
         """Immediately interrupt active speech, generation, or recording."""
         logger.info("Stop requested by user.")
         self._stop_requested.set()
+        self._speech_revision += 1
         self._speech_cancelled.set()
         self._cancel_text_turn()
         self._active_turn = None
@@ -792,7 +983,10 @@ class DesktopBackendBridge(QObject):
     def shutdown(self) -> None:
         """Release audio devices, threads, and models."""
         self.stop()
-        self._executor.shutdown(wait=False)
+        self._background_reads.close()
+        self._speech_executor.shutdown(wait=False, cancel_futures=True)
+        self._local_executor.shutdown(wait=False, cancel_futures=True)
+        self._executor.shutdown(wait=False, cancel_futures=True)
         try:
             if hasattr(self.audio_output, "close"):
                 self.audio_output.close()

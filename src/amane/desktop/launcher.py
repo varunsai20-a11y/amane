@@ -167,11 +167,16 @@ def launch_detached(extra_args: list[str] | None = None) -> int:
     # 0x01000000: CREATE_BREAKAWAY_FROM_JOB (survive parent IDE/terminal job object termination)
     creationflags = 0x00000008 | 0x00000200 | 0x08000000
 
+    # Child output can contain external document text or native diagnostics.
+    # Keep launcher metadata bounded and leave application records to its handler.
+    try:
+        if startup_log_path.stat().st_size >= 500_000:
+            os.replace(startup_log_path, startup_log_path.with_suffix(".log.1"))
+    except FileNotFoundError:
+        pass
     with open(startup_log_path, "a", encoding="utf-8") as startup_log:
         startup_log.write(f"\n=================================================================\n")
         startup_log.write(f"Amane Standalone Launch Attempt: {datetime.now().isoformat()}\n")
-        startup_log.write(f"Command: {' '.join(cmd)}\n")
-        startup_log.write(f"Working Directory: {root}\n")
         startup_log.write(f"=================================================================\n")
         startup_log.flush()
 
@@ -179,7 +184,7 @@ def launch_detached(extra_args: list[str] | None = None) -> int:
             try:
                 proc = subprocess.Popen(
                     cmd, cwd=str(root), env=env, stdin=subprocess.DEVNULL,
-                    stdout=startup_log, stderr=subprocess.STDOUT,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     start_new_session=True, close_fds=True,
                 )
             except OSError as exc:

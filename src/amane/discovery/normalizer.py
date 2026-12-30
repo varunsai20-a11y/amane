@@ -262,7 +262,8 @@ class JobNormalizer:
         comp_info = data.get("compensation")
         stipend_salary = None
         if isinstance(comp_info, dict):
-            comp_summary = comp_info.get("compensationSummary")
+            comp_summary = (comp_info.get("scrapeableCompensationSalarySummary")
+                            or comp_info.get("compensationSummary"))
             if comp_summary:
                 stipend_salary = str(comp_summary)
             elif "minAmount" in comp_info and "maxAmount" in comp_info:

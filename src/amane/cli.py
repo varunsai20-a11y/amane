@@ -265,11 +265,7 @@ def check_status_cmd(
 
     close_provider = False
     if provider is None:
-        provider = OllamaProvider(
-            base_url=settings.ollama_base_url,
-            model=settings.model_name,
-            timeout=settings.request_timeout_seconds,
-        )
+        provider = OllamaProvider.from_settings(settings)
         close_provider = True
 
     try:
@@ -842,12 +838,7 @@ def run_repl(
             return 1
 
     if provider is None:
-        provider = OllamaProvider(
-            base_url=settings.ollama_base_url,
-            model=settings.model_name,
-            timeout=settings.request_timeout_seconds,
-            system_prompt=settings.system_prompt,
-        )
+        provider = OllamaProvider.from_settings(settings)
 
     if repository is None:
         conn = connect_db()
@@ -1953,12 +1944,7 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception:
                     pass
 
-                provider = OllamaProvider(
-                    base_url=resolved_settings.ollama_base_url,
-                    model=resolved_settings.model_name,
-                    timeout=resolved_settings.request_timeout_seconds,
-                    system_prompt=resolved_settings.system_prompt,
-                )
+                provider = OllamaProvider.from_settings(resolved_settings)
 
                 def _agent_confirm(p: str, ctx: Any) -> bool:
                     try:

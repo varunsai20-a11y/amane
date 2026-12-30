@@ -78,9 +78,9 @@ def cli_env(tmp_path: Path):
 
     tailored_profile = TailoredProfile(
         cv_id=child_cv.id,
-        name="Varun Sharma",
-        email="varun@example.com",
-        phone="+91 98765 43210",
+        name="Jordan Example",
+        email="jordan@example.com",
+        phone="+1 202-555-0142",
         summary="Full Stack Software Engineer with deep expertise in Python, TypeScript, and React.",
         skills=["Python", "TypeScript", "React", "PostgreSQL"],
         work_experience=[

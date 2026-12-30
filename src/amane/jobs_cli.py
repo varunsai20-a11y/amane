@@ -742,9 +742,8 @@ def handle_jobs_command(
     # 6. FORM
     # -------------------------------------------------------------------------
     elif subcmd == "form":
-        form_cmd_arg = " ".join(args[1:])
         handle_form_command(
-            form_cmd_arg,
+            args[1:],
             print_fn=print_fn,
             prompt_fn=prompt_fn,
             package_service=package_service or ApplicationPackageService(repository=career_repo),

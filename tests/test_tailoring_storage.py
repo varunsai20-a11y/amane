@@ -403,7 +403,7 @@ class TestTailoredCvStorage:
         job_id, cv_id = seed_job_and_cv
         app = repo.create_application(job_id=job_id, cv_id=cv_id)
 
-        file_path = "C:/Users/varun/vault/attachments/tailored_resume.pdf"
+        file_path = "C:/Users/TestUser/vault/attachments/tailored_resume.pdf"
         file_hash = "abcdef1234567890" * 4
 
         att = repo.create_attachment(

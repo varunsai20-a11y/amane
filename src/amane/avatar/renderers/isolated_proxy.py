@@ -37,6 +37,7 @@ class IsolatedRendererProxy(BaseCharacterRenderer):
         self._model_ready = False
         self._replacing = False
         self._animation = None
+        self._window_title = None
         self._gesture_callback = None
         self._capability_callback = None
         self._snapshot_callback = None
@@ -95,6 +96,8 @@ class IsolatedRendererProxy(BaseCharacterRenderer):
             if self._animation is not None:
                 self._send('animation', {'options': self._animation})
             self._send('reduced', {'enabled': self._reduced_motion})
+            if self._window_title is not None:
+                self._send('window_title', {'title': self._window_title})
             self.ready.emit()
         elif kind == 'model_ready' and self.can_reuse:
             self._model_ready = True
@@ -159,6 +162,10 @@ class IsolatedRendererProxy(BaseCharacterRenderer):
 
     def set_character_view(self, angle, zoom, *, face=False):
         self._send('camera', {'angle': angle, 'zoom': zoom, 'face': face})
+
+    def set_window_title(self, title):
+        self._window_title = title
+        self._send('window_title', {'title': title})
 
     def set_animation_options(self, options):
         self._animation = dict(options)

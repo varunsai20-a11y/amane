@@ -294,9 +294,9 @@ class TestDocumentValidation:
 
 class TestDocumentParser:
     def test_parse_pdf_extracts_text(self) -> None:
-        pdf_bytes = create_synthetic_pdf("Candidate Name: Varun Rao\nSkills: Python, SQLite")
+        pdf_bytes = create_synthetic_pdf("Candidate Name: Jordan Example\nSkills: Python, SQLite")
         extracted = parse_pdf(pdf_bytes)
-        assert "Candidate Name: Varun Rao" in extracted
+        assert "Candidate Name: Jordan Example" in extracted
         assert "Skills: Python, SQLite" in extracted
 
     def test_parse_pdf_encrypted_rejected(self) -> None:
@@ -410,11 +410,11 @@ class TestDocumentParser:
 class TestCandidateProfileExtractor:
     def test_extract_candidate_profile_comprehensive(self) -> None:
         cv_text = """
-        Varun Kumar
-        Email: candidate.varun@example.com
-        Phone: +91 9876543210
-        GitHub: https://github.com/varun-dev
-        LinkedIn: https://linkedin.com/in/varunkumar
+        Jordan Example
+        Email: candidate.jordan@example.com
+        Phone: +1 202-555-0142
+        GitHub: https://github.com/example-candidate
+        LinkedIn: https://linkedin.com/in/example-candidate
 
         Education:
         B.Tech in Artificial Intelligence & Data Engineering
@@ -427,16 +427,16 @@ class TestCandidateProfileExtractor:
         profile = extract_candidate_profile(cv_text, cv_id="cv-uuid-001")
 
         assert profile.cv_id == "cv-uuid-001"
-        assert profile.email.value == "candidate.varun@example.com"
+        assert profile.email.value == "candidate.jordan@example.com"
         assert profile.email.provenance.confidence == 0.98
         assert profile.email.provenance.extraction_source == "heuristic_parser"
         assert profile.email.provenance.user_verified is False
 
-        assert profile.phone.value == "+91 9876543210"
+        assert profile.phone.value == "+1 202-555-0142"
         assert profile.phone.provenance.confidence == 0.9
 
-        assert profile.github_url.value == "https://github.com/varun-dev"
-        assert profile.linkedin_url.value == "https://linkedin.com/in/varunkumar"
+        assert profile.github_url.value == "https://github.com/example-candidate"
+        assert profile.linkedin_url.value == "https://linkedin.com/in/example-candidate"
 
         assert profile.degree.value == "B.Tech"
         assert profile.branch.value == "AI and Data Engineering"
@@ -635,7 +635,7 @@ class TestCVVaultService:
         )
 
         cv_pdf_path = tmp_path / "resume_v1.pdf"
-        cv_pdf_path.write_bytes(create_synthetic_pdf("Varun Rao\nEmail: varun@example.com\nSkills: Python, SQL"))
+        cv_pdf_path.write_bytes(create_synthetic_pdf("Jordan Example\nEmail: jordan@example.com\nSkills: Python, SQL"))
 
         doc, profile = service.import_cv(cv_pdf_path, is_master=True)
 
@@ -644,7 +644,7 @@ class TestCVVaultService:
         assert doc.version_tag == "v1.0"
         assert doc.file_format == "pdf"
         assert doc.status == "ACTIVE"
-        assert profile.email.value == "varun@example.com"
+        assert profile.email.value == "jordan@example.com"
 
         master_doc = career_repo.get_master_cv()
         assert master_doc is not None

@@ -78,6 +78,7 @@ desktop.ini
 *.sqlite3-shm
 *.sqlite3-journal
 companion_settings.json
+career.toml
 recovery-stage/
 private-backup/
 vault/

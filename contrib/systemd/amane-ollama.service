@@ -1,17 +1,30 @@
 [Unit]
-Description=Local Ollama for Amane (existing model library)
+Description=Local Ollama for Amane (existing Qwen 2.5 3B model)
 ConditionPathExists=%h/.ollama/models
+StartLimitIntervalSec=180
+StartLimitBurst=3
 
 [Service]
-Type=simple
+Type=exec
 Environment=OLLAMA_HOST=127.0.0.1:11434
 Environment=OLLAMA_MODELS=%h/.ollama/models
 Environment=OLLAMA_NOPRUNE=1
 Environment=OLLAMA_NO_CLOUD=1
-Environment=OLLAMA_KEEP_ALIVE=0
+Environment=OLLAMA_KEEP_ALIVE=90s
+Environment=OLLAMA_CONTEXT_LENGTH=4096
+Environment=OLLAMA_NUM_PARALLEL=1
+Environment=OLLAMA_MAX_LOADED_MODELS=1
+Environment=OLLAMA_MAX_QUEUE=2
 ExecStart=/usr/bin/ollama serve
+ExecStartPost=/bin/sh -ec 'for attempt in 1 2 3 4 5 6 7 8 9 10; do /usr/bin/timeout 1s /usr/bin/ollama show qwen2.5:3b >/dev/null 2>&1 && exit 0; sleep 1; done; echo "Local qwen2.5:3b did not pass the Ollama startup check" >&2; exit 1'
+TimeoutStartSec=25
+TimeoutStopSec=10
 Restart=on-failure
-RestartSec=3
+RestartSec=5
+MemoryHigh=5G
+MemoryMax=7G
+CPUQuota=400%
+UMask=0077
 
 [Install]
 WantedBy=default.target
